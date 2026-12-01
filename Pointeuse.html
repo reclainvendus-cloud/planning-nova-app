@@ -293,6 +293,7 @@ body::before {
 const CFG_KEY = 'pointeusenova_config';
 let cfg = { machine: '', firebase: {}, password: '' };
 let fbApp = null, fbDb = null, fbConnected = false;
+let _listenersPosesSur = null; // v2.20.0 : les écouteurs sync/* ne sont posés qu'une fois par connexion Firebase (avant : empilés à chaque reconnexion)
 
 function loadConfig() {
   try {
@@ -319,7 +320,7 @@ function initFirebase() {
     fbDb.ref('.info/connected').on('value', snap => {
       fbConnected = snap.val() === true;
       updateOfflineBadge(!fbConnected);
-      if (fbConnected) { flushQueue(); listenSyncData(); }
+      if (fbConnected) { flushQueue(); if (_listenersPosesSur !== fbDb) { _listenersPosesSur = fbDb; listenSyncData(); } }
     });
   } catch (e) {
     console.error('Firebase init error:', e);
@@ -609,13 +610,8 @@ async function confirmerDebaucheAvecEmbaucheRetro(taskId, descriptionLibre) {
   };
 
   try {
-    if (fbDb && fbConnected) {
-      await fbDb.ref(path).push(evtEmbauche);
-      await fbDb.ref(path).push(evtDebauche);
-    } else {
-      queueEvent(path, evtEmbauche);
-      queueEvent(path, evtDebauche);
-    }
+    await ecrireOuMettreEnFile(path, evtEmbauche);
+    await ecrireOuMettreEnFile(path, evtDebauche);
     const label = taskId ? (tasks.find(t => t.id === taskId)?.nom || '') : (descriptionLibre || '');
     content.innerHTML = `<div style="padding:30px 10px;">
       <div style="font-size:40px;margin-bottom:10px;">✅</div>
@@ -656,11 +652,7 @@ async function pointerHorsPlanning(type, sessionId, taskId) {
   content.innerHTML = '<div style="color:rgba(255,255,255,.5);font-size:13px;padding:20px;">Enregistrement…</div>';
 
   try {
-    if (fbDb && fbConnected) {
-      await fbDb.ref(path).push(evt);
-    } else {
-      queueEvent(path, evt);
-    }
+    await ecrireOuMettreEnFile(path, evt);
     const label = taskId ? (tasks.find(t => t.id === taskId)?.nom || '') : (descriptionLibre || '');
     content.innerHTML = `<div style="padding:30px 10px;">
       <div style="font-size:40px;margin-bottom:10px;">✅</div>
@@ -949,6 +941,7 @@ function buildSegmentsAutour(empId) {
       origineDk: dkHier,
       // Embauche = première tâche du service (déjà pointée hier, pas reproposée)
       embInst: { id: premiere.id, taskId: premiere.taskId },
+      embIds: srv.map(i => i.id), debIds: srv.map(i => i.id),
       embLabel: minToTime(premiere.debut),
       embTaskLabel: taskPremiere.nom || 'Tâche',
       debInst: { id: derniere.id, taskId: derniere.taskId },
@@ -967,6 +960,7 @@ function buildSegmentsAutour(empId) {
     // directement (sans coupure) — cas Enzo : Distribution 22h→05h suivie de Tournée 29
     // 05h→07h30 le lendemain : un SEUL service, une seule débauche attendue à 07h30.
     let guard = 0;
+    const idsFin = srv.map(i => i.id);
     while (derniere.crosseMinuit && guard++ < 5) {
       const dJour = new Date(today.getFullYear(), today.getMonth(), today.getDate() + guard);
       const dkSuivant = dateKeyLocal(dJour);
@@ -984,10 +978,12 @@ function buildSegmentsAutour(empId) {
         break;
       }
       let derniereSuivante = instsSuivant[0];
+      idsFin.push(derniereSuivante.id);
       for (let i = 1; i < instsSuivant.length; i++) {
         const gap = instsSuivant[i].debut - derniereSuivante.fin;
         if (gap > splitSeuil) break;
         derniereSuivante = instsSuivant[i];
+        idsFin.push(derniereSuivante.id);
       }
       derniere = derniereSuivante;
       debaucheDk = dkSuivant;
@@ -999,6 +995,7 @@ function buildSegmentsAutour(empId) {
       fromYesterday: false,
       origineDk: dk,
       embInst: { id: premiere.id, taskId: premiere.taskId },
+      embIds: srv.map(i => i.id), debIds: idsFin,
       embLabel: minToTime(premiere.debut),
       embTaskLabel: taskPremiere.nom || 'Tâche',
       debInst: { id: derniere.id, taskId: derniere.taskId },
@@ -1042,9 +1039,10 @@ function loadSegmentsAndRenderButtons() {
       const evtsEmb = evtsByDk[srv.origineDk] || [];
       const evtsDeb = evtsByDk[dkDebauche] || [];
       // Embauche : cherche un pointage sur la première tâche du service
-      const aEmbauche = evtsEmb.some(e => e.type === 'embauche' && e.instId === srv.embInst.id);
+      // v2.20.0 : reconnu aussi si pointé sur une AUTRE tâche du même service (tâche insérée/ajoutée depuis)
+      const aEmbauche = evtsEmb.some(e => e.type === 'embauche' && (e.instId === srv.embInst.id || (srv.embIds || []).includes(e.instId)));
       // Débauche : cherche un pointage sur la dernière tâche du service (sur son propre jour)
-      const aDebauche = evtsDeb.some(e => e.type === 'debauche' && e.instId === srv.debInst.id);
+      const aDebauche = evtsDeb.some(e => e.type === 'debauche' && (e.instId === srv.debInst.id || (srv.debIds || []).includes(e.instId)));
 
       if (srv.fromYesterday) {
         if (!aDebauche) boutons.push({ srv, action: 'debauche', instId: srv.debInst.id, origineDk: dkDebauche, label: `🔴 Pointer la débauche — ${srv.debTaskLabel} (${srv.debLabel})`, heureLabel: srv.debLabel, embauchePointee: true });
@@ -1151,6 +1149,7 @@ function appliquerMotifMax(v) {
 }
 
 function confirmerMotif() {
+  if (!pendingPointage) return; // double appui sur « Valider » : le pointage est déjà parti
   const motif = document.getElementById('motif-input').value.trim().slice(0, motifMaxCar);
   if (!motif) { document.getElementById('motif-input').focus(); return; }
   finaliserPointageService(pendingPointage.b, pendingPointage.ecart, true, motif);
@@ -1194,14 +1193,14 @@ function finaliserPointageService(b, ecart, horsTolerance, motif) {
     heureRetenue: horsTolerance ? null : heurePrevueClean,
   };
 
-  if (fbDb && fbConnected) {
-    fbDb.ref(path).push(evt)
-      .then(() => showConfirmation(b.action, false, b.srv, horsTolerance))
-      .catch(() => { queueEvent(path, evt); showConfirmation(b.action, true, b.srv, horsTolerance); });
-  } else {
-    queueEvent(path, evt);
-    showConfirmation(b.action, true, b.srv, horsTolerance);
-  }
+  // v2.20.0 : anti double-appui — un même pointage (employé + type + tâche) ne peut être validé qu'une
+  // fois sur une courte fenêtre (le second appui arrive avant que l'écran ait changé).
+  const signature = `${currentEmp.id}|${b.action}|${instId}`;
+  const maintenant = Date.now();
+  if (window._dernierPointage && window._dernierPointage.signature === signature && maintenant - window._dernierPointage.t < 8000) return;
+  window._dernierPointage = { signature, t: maintenant };
+
+  ecrireOuMettreEnFile(path, evt).then(r => showConfirmation(b.action, r.horsLigne, b.srv, horsTolerance));
 }
 
 // Gardée pour compatibilité avec le code existant (confirmation écran)
@@ -1209,20 +1208,66 @@ function finaliserPointage(type, seg, ecart, horsTolerance, motif) {
   finaliserPointageService({ action: type, instId: seg.instId, origineDk: seg.origineDk, heureLabel: type === 'embauche' ? seg.embLabel : seg.debLabel, srv: seg }, ecart, horsTolerance, motif);
 }
 
+// v2.20.0 — Écriture IDEMPOTENTE : la clé de l'événement est déterministe (horodatage + type + tâche),
+// et l'écriture ne CRÉE que si la clé n'existe pas encore. Rejouer deux fois le même pointage (file
+// hors ligne rejouée après une reconnexion, double envoi) ne peut donc plus créer de doublon, ni
+// écraser un pointage déjà validé par l'admin entre-temps.
+function cleEvenement(evt) {
+  return ('e' + evt.ts + '_' + evt.type + '_' + String(evt.instId || '')).replace(/[.#$\[\]\/\s]/g, '_');
+}
+function ecrireEvenement(path, evt, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let fini = false;
+    const t = setTimeout(() => { if (!fini) { fini = true; reject(new Error('timeout')); } }, timeoutMs || 10000);
+    try {
+      fbDb.ref(path + '/' + cleEvenement(evt))
+        .transaction(cur => (cur === null || cur === undefined) ? evt : undefined, undefined, false)
+        .then(r => { if (!fini) { fini = true; clearTimeout(t); resolve(r); } })
+        .catch(err => { if (!fini) { fini = true; clearTimeout(t); reject(err); } });
+    } catch (err) { if (!fini) { fini = true; clearTimeout(t); reject(err); } }
+  });
+}
+// Écrit si possible, sinon met en file d'attente. Résout avec { horsLigne: true|false } — ne rejette jamais.
+async function ecrireOuMettreEnFile(path, evt) {
+  if (fbDb && fbConnected) {
+    try { await ecrireEvenement(path, evt); return { horsLigne: false }; } catch (e) { /* retombe sur la file */ }
+  }
+  queueEvent(path, evt);
+  return { horsLigne: true };
+}
+
 function queueEvent(path, evt) {
   const q = getQueue();
+  const cle = cleEvenement(evt);
+  if (q.some(x => x.path === path && cleEvenement(x.evt) === cle)) return; // déjà en file : pas de doublon
   q.push({ path, evt });
   setQueue(q);
 }
 
-function flushQueue() {
-  if (!fbDb || !fbConnected) return;
-  const q = getQueue();
-  if (!q.length) return;
-  Promise.all(q.map(item => fbDb.ref(item.path).push(item.evt))).then(() => {
-    setQueue([]);
-  }).catch(e => console.error('Flush queue error:', e));
+// Vidage de la file : UN SEUL vidage à la fois, séquentiel, et chaque élément n'est retiré de la file
+// qu'APRÈS confirmation de son écriture (avant : tout était envoyé en parallèle et la file n'était
+// vidée que si tout réussissait — un échec partiel faisait rejouer les éléments déjà envoyés).
+let _flushEnCours = false;
+async function flushQueue() {
+  if (_flushEnCours || !fbDb || !fbConnected) return;
+  _flushEnCours = true;
+  try {
+    let garde = 0;
+    while (fbDb && fbConnected && garde++ < 500) {
+      const q = getQueue();
+      if (!q.length) break;
+      const item = q[0];
+      try { await ecrireEvenement(item.path, item.evt, 10000); }
+      catch (e) { console.error('Flush queue error:', e); break; }
+      const q2 = getQueue();
+      const cle = cleEvenement(item.evt);
+      const idx = q2.findIndex(x => x.path === item.path && cleEvenement(x.evt) === cle);
+      if (idx >= 0) { q2.splice(idx, 1); setQueue(q2); }
+    }
+  } finally { _flushEnCours = false; }
 }
+// Filet de sécurité : tant que la file n'est pas vide et qu'on est connecté, on réessaie régulièrement.
+setInterval(() => { try { if (fbConnected && getQueue().length) flushQueue(); } catch (e) {} }, 60000);
 
 function showConfirmation(type, offline, seg, horsTolerance) {
   const check = document.getElementById('confirm-check');

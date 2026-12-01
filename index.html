@@ -2319,7 +2319,7 @@ table.pg td { border: 1px solid var(--border); padding: 0; vertical-align: top; 
 const DB_KEY = 'planningnova_data';
 // Version de l'appli — format AAAA-MM-JJ-NN, à incrémenter à chaque nouveau déploiement sur
 // GitHub Pages. Sert uniquement à détecter/annoncer les mises à jour, aucun impact sur les données.
-const APP_VERSION = '2.19.1';
+const APP_VERSION = '2.20.0';
 // Panier mensualisé (règle 4) : un taux HEBDOMADAIRE (5/semaine) lissé sur l'année puis divisé par
 // 12 — jamais "5 × nombre de semaines calendaires du mois affiché" (qui varie entre 4 et 5 selon
 // les mois et fausserait le total). 5 × 52 semaines ÷ 12 mois ≈ 21,67/mois, arrondi à 2 décimales.
@@ -2350,6 +2350,12 @@ function compareVersions(a, b) {
 // Historique des mises à jour — mis à jour à chaque nouvelle version livrée, un item par version
 // (la plus récente en premier). Affiché dans Paramètres > Nouveautés.
 const CHANGELOG = [
+  { v: '2.20.0', items: [
+    'Pointages : un pointage reste rattaché à son service même si une tâche est insérée, ajoutée ou supprimée dans ce service après coup (paie, onglet Pointages, Validation et détection des chevauchements). Avant, il devenait invisible et les heures pouvaient être perdues.',
+    'Validation : les pointages orphelins (tâche supprimée ou remplacée depuis) sont maintenant détectés sur les 7 jours (ou la période choisie), listés avec un bouton « Rattacher », et comptés dans la pastille du menu.',
+    'Clôture de paie : l\'alerte « service de nuit » signale aussi une embauche manquante (pas seulement la débauche) et les pointages orphelins de la période.',
+    'Planning : le remplacement automatique prévient si les tâches retirées ont déjà été pointées et respecte le verrouillage des semaines ; l\'application de la semaine type ignore les semaines verrouillées et ne duplique plus les tâches déjà présentes.',
+  ] },
   { v: '2.19.1', items: [
     'Distribution : la table des taux de mise en case passe en haut de la page, dans une vue déroulante (masquée par défaut, s\'ouvre au clic).',
     'Assistant de planification : aperçu visuel du planning avant validation — pour chaque personne touchée, ligne « Avant » et ligne « Après » aux couleurs du planning, tâches modifiées entourées en orange, zone chaud et pauses visibles.',
@@ -3383,10 +3389,11 @@ function listenRemoteChanges() {
     clearTimeout(_validationRefreshTimer);
     _validationRefreshTimer = setTimeout(() => {
       scanAnomalies(7, (anomalies) => {
-        updateValidationBadgeFromList(anomalies.length);
+        updateValidationBadgeFromList(anomalies.length + (anomalies.orphelins || []).length);
         const active = document.querySelector('.view.active');
         if (active && active.id === 'view-validation') {
           window._anomalies = anomalies;
+          window._ptOrphV = anomalies.orphelins || [];
           renderValidationList(anomalies);
         }
       });
@@ -4461,13 +4468,17 @@ function onChoixRemplacement(nomGroupe, idOption) {
   else window._remplacementsSelection.push({ nomGroupe, idOption });
 }
 
-function validerRemplacementsSelection() {
+async function validerRemplacementsSelection() {
   const selection = (window._remplacementsSelection || []).filter(x => x.idOption);
   if (!selection.length) { notify('Aucun remplacement sélectionné', 'warning'); closeModal('modal-remplacement'); return; }
-  selection.forEach(({ idOption }) => {
-    const data = window['_schema_' + idOption];
-    if (data) appliquerSchemaRemplacement(data.dk, data.schema);
-  });
+  // v2.20.0 : un schéma retire des tâches d'autres employés (depuisInstId) — si elles ont déjà été
+  // pointées, ces pointages deviendraient orphelins. Même avertissement que pour une suppression.
+  const datas = selection.map(({ idOption }) => window['_schema_' + idOption]).filter(Boolean);
+  for (const data of datas) { if (!verifierSemaineModifiable(data.dk)) return; }
+  const lots = [];
+  datas.forEach(data => data.schema.forEach(et => { if (et.depuisInstId) lots.push({ empId: et.empId, dk: data.dk, instIds: [et.depuisInstId] }); }));
+  if (lots.length && !(await confirmerSiPointes(lots, 'déplacer (ces tâches seront retirées de leur employé actuel)'))) return;
+  datas.forEach(data => appliquerSchemaRemplacement(data.dk, data.schema));
   notify(`${selection.length} remplacement(s) appliqué(s)`);
   closeModal('modal-remplacement');
   renderPlanning();
@@ -8171,6 +8182,35 @@ function calculerPlanMinJour(empId, dk, splitSeuil) {
 // correctifs sur les services à cheval sur minuit). Ne calcule PAS pointeMin/planMin/nuitMin
 // (voir calculerPointeMinJour et calculerAnticipationJour pour ça) — uniquement l'affichage
 // détaillé des horaires prévus/pointés/retenus.
+// ── v2.20.0 : rattachement des pointages au SERVICE entier (et plus seulement à la 1re/dernière tâche) ──
+// Avant : l'embauche n'était reconnue que sur l'id de la 1re tâche du service et la débauche que sur
+// celui de la dernière. Si l'admin insérait/ajoutait/supprimait une tâche après pointage, le pointage
+// restait « orphelin » (invisible, non payé). Désormais : on cherche d'abord l'id exact (comportement
+// historique inchangé), sinon n'importe quelle tâche appartenant au même service.
+function decouperServices(liste, seuil) {
+  if (!liste || !liste.length) return [];
+  const services = [[liste[0]]];
+  for (let i = 1; i < liste.length; i++) {
+    const gap = liste[i].debut - services[services.length - 1].at(-1).fin;
+    if (gap > seuil) services.push([liste[i]]); else services[services.length - 1].push(liste[i]);
+  }
+  return services;
+}
+function evtsEmbService(evts, svc) {
+  if (!svc || !svc.length) return [];
+  const ex = (evts || []).filter(e => e.instId === svc[0].id);
+  if (ex.some(e => e.type === 'embauche')) return ex;
+  const ids = new Set(svc.map(i => i.id));
+  return (evts || []).filter(e => ids.has(e.instId));
+}
+function evtsDebService(evts, svc) {
+  if (!svc || !svc.length) return [];
+  const ex = (evts || []).filter(e => e.instId === svc[svc.length - 1].id);
+  if (ex.some(e => e.type === 'debauche')) return ex;
+  const ids = new Set(svc.map(i => i.id));
+  return (evts || []).filter(e => ids.has(e.instId));
+}
+
 function construireEmbDebInfo(empId, dk, pointagesParAnnee, splitSeuil) {
   const d = isoToDate(dk);
   const dkHier = dateKey(addDays(d, -1));
@@ -8214,11 +8254,13 @@ function construireEmbDebInfo(empId, dk, pointagesParAnnee, splitSeuil) {
 
   if (chaineDebut) {
     const evtsDebut = chaineDebut.dk === dk ? evts : Object.values(pointagesParAnnee[chaineDebut.dk.slice(0, 4)]?.[chaineDebut.dk]?.[empId]?.evenements || {});
-    const e = evtsDebut.find(ev => ev.type === 'embauche' && ev.instId === chaineDebut.inst.id);
+    const svcDebut = instsHierCross.length ? instsHierCross : (decouperServices(instsAujProprement, splitSeuil)[0] || [chaineDebut.inst]);
+    const e = evtsEmbService(evtsDebut, svcDebut).find(ev => ev.type === 'embauche');
     embInfo = { prevu: minToTime(chaineDebut.inst.debut), pointe: e?.heure || null, retenue: e?.heureRetenue || null, veille: chaineDebut.dk !== dk, statut: e?.statut || null, mode: e?.modeValidation || null };
   }
   if (chaineFinInitiale) {
     let curInst = chaineFinInitiale.inst, curDk = chaineFinInitiale.dk, guard = 0;
+    let svcFin = instsHierCross.length ? (instsFusionnees.length ? [...instsHierCross, ...instsFusionnees] : instsHierCross) : (decouperServices(instsAujProprement, splitSeuil).at(-1) || [curInst]);
     while (curInst.crosseMinuit && guard++ < 5) {
       const dkSuiv = dateKey(addDays(isoToDate(curDk), 1));
       const instsSuiv = (db.planning[empId]?.[dkSuiv] || [])
@@ -8232,9 +8274,10 @@ function construireEmbDebInfo(empId, dk, pointagesParAnnee, splitSeuil) {
         derniereSuiv = instsSuiv[i];
       }
       curInst = derniereSuiv; curDk = dkSuiv;
+      svcFin = decouperServices(instsSuiv, splitSeuil)[0] || [derniereSuiv];
     }
     const evtsFin = curDk === dk ? evts : Object.values(pointagesParAnnee[curDk.slice(0, 4)]?.[curDk]?.[empId]?.evenements || {});
-    const e = [...evtsFin].reverse().find(ev => ev.type === 'debauche' && ev.instId === curInst.id);
+    const e = [...evtsDebService(evtsFin, svcFin)].reverse().find(ev => ev.type === 'debauche');
     debInfo = { prevu: minToTime(curInst.fin), pointe: e?.heure || null, retenue: e?.heureRetenue || null, lendemain: curDk !== dk, statut: e?.statut || null, mode: e?.modeValidation || null };
   }
   const ecartTime = (pointeStr, prevuStr) => {
@@ -8301,8 +8344,8 @@ function calculerPointeMinJour(empId, dk, pointagesParAnnee, splitSeuil) {
     // événement bien réel, pas une absence de pointage. Le confondre avec une absence totale ferait
     // retomber silencieusement sur l'heure planifiée, perdant l'écart pointé tant que l'admin n'a
     // pas validé (voir découverte Tournée 603 de Laura : 18:02 pointé, 17:45 planifié retenu à tort).
-    const embEvt = evtsHier.find(e => e.type === 'embauche' && e.instId === premiereService.id);
-    const debEvt = [...evts].reverse().find(e => e.type === 'debauche' && e.instId === derniereService.id);
+    const embEvt = evtsEmbService(evtsHier, instsHierCross).find(e => e.type === 'embauche');
+    const debEvt = [...evtsDebService(evts, [...instsHierCross, ...instsFusionnees])].reverse().find(e => e.type === 'debauche');
     if (embEvt && debEvt) {
       let dMin = timeToMin(embEvt.heureRetenue || embEvt.heure), fMin = timeToMin(debEvt.heureRetenue || debEvt.heure);
       if (dMin === null) dMin = premiereService.debut;
@@ -8357,9 +8400,9 @@ function calculerPointeMinJour(empId, dk, pointagesParAnnee, splitSeuil) {
         }
         // Voir note plus haut (bloc chaînage veille) : matching par instId/type seul, sans exiger
         // heureRetenue, pour ne pas confondre "en attente de validation" avec "jamais pointé".
-        const embEvt2 = evts.find(e => e.instId === prem.id && e.type === 'embauche');
+        const embEvt2 = evtsEmbService(evts, srv).find(e => e.type === 'embauche');
         const evtsFinales = curDk === dk ? evts : Object.values(pointagesParAnnee[curDk.slice(0, 4)]?.[curDk]?.[empId]?.evenements || {});
-        const debEvt2 = [...evtsFinales].reverse().find(e => e.instId === curInst.id && e.type === 'debauche');
+        const debEvt2 = [...evtsDebService(evtsFinales, chaine)].reverse().find(e => e.type === 'debauche');
         if (embEvt2 && debEvt2) {
           let dMin2 = timeToMin(embEvt2.heureRetenue || embEvt2.heure) ?? prem.debut, fMin2 = timeToMin(debEvt2.heureRetenue || debEvt2.heure) ?? curInst.fin;
           if (fMin2 < dMin2) fMin2 += 1440;
@@ -8388,8 +8431,8 @@ function calculerPointeMinJour(empId, dk, pointagesParAnnee, splitSeuil) {
       // lieu de l'heure réellement pointée (voir Tournée 603 de Laura, découverte du 28/08 : 18:02
       // pointé à la débauche, 17:45 planifié retenu à tort — 17 min perdues sans aucune alerte,
       // alors que le pointage existait bel et bien, juste pas encore validé côté admin).
-      const embEvt = evts.find(e => e.instId === prem.id && e.type === 'embauche');
-      const debEvt = [...evts].reverse().find(e => e.instId === dern.id && e.type === 'debauche');
+      const embEvt = evtsEmbService(evts, srv).find(e => e.type === 'embauche');
+      const debEvt = [...evtsDebService(evts, srv)].reverse().find(e => e.type === 'debauche');
       // Repli sur l'heure PRÉVUE uniquement pour le côté vraiment manquant (aucun événement du
       // tout) — jamais les deux à la fois silencieusement, et jamais tout le service perdu faute
       // d'un seul pointage (voir la découverte du 27/08 avec Laura NEGRIER : deux tournées bien
@@ -9393,7 +9436,12 @@ async function detecterCrossMinuitIncomplets(emps, premierJour, dernierJour) {
         services.forEach(srv => {
           const dern = srv[srv.length - 1];
           if (!dern.crosseMinuit) return;
-          let curInst = dern, curDk = dk, guard = 0;
+          // v2.20.0 : une embauche manquante sur un service de nuit fait compter 0h (pas de repli sur
+          // le planning pour les services à cheval sur minuit) — à signaler au même titre que la débauche.
+          const evtsDepart = Object.values(pointagesParAnnee[dk.slice(0, 4)]?.[dk]?.[emp.id]?.evenements || {});
+          const embEvtNuit = evtsEmbService(evtsDepart, srv).find(e => e.type === 'embauche');
+          const embManquante = !embEvtNuit || !embEvtNuit.heureRetenue;
+          let curInst = dern, curDk = dk, guard = 0, svcFin = srv;
           while (curInst.crosseMinuit && guard++ < 5) {
             const dkSuiv = dateKey(addDays(isoToDate(curDk), 1));
             const instsSuiv = (db.planning[emp.id]?.[dkSuiv] || [])
@@ -9407,15 +9455,33 @@ async function detecterCrossMinuitIncomplets(emps, premierJour, dernierJour) {
               derniereSuiv = instsSuiv[i];
             }
             curInst = derniereSuiv; curDk = dkSuiv;
+            svcFin = decouperServices(instsSuiv, splitSeuil)[0] || [derniereSuiv];
           }
           const evtsFinales = Object.values(pointagesParAnnee[curDk.slice(0, 4)]?.[curDk]?.[emp.id]?.evenements || {});
-          const debEvt = [...evtsFinales].reverse().find(e => e.instId === curInst.id && e.type === 'debauche');
-          if (!debEvt || !debEvt.heureRetenue) {
-            alertes.push({ emp, dk, dkFin: curDk });
+          const debEvt = [...evtsDebService(evtsFinales, svcFin)].reverse().find(e => e.type === 'debauche');
+          if (!debEvt || !debEvt.heureRetenue || embManquante) {
+            alertes.push({ emp, dk, dkFin: curDk, manque: (embManquante && (!debEvt || !debEvt.heureRetenue)) ? 'embauche+debauche' : (embManquante ? 'embauche' : 'debauche') });
           }
         });
       }
       dd = addDays(dd, 1);
+    }
+  });
+  // Pointages orphelins de la période (instId absent du planning de la veille/jour/lendemain)
+  alertes.orphelins = [];
+  emps.forEach(emp => {
+    let dd2 = new Date(premierJour);
+    while (dd2 <= dernierJour) {
+      const dk2 = dateKey(dd2);
+      const evts2 = Object.values(pointagesParAnnee[dk2.slice(0, 4)]?.[dk2]?.[emp.id]?.evenements || {});
+      if (evts2.length) {
+        const ids = new Set();
+        [-1, 0, 1].forEach(o => (db.planning[emp.id]?.[dateKey(addDays(dd2, o))] || []).forEach(i => ids.add(i.id)));
+        evts2.forEach(e => {
+          if (e.instId && !e.horsPlanning && (e.type === 'embauche' || e.type === 'debauche') && !ids.has(e.instId)) alertes.orphelins.push({ emp, dk: dk2, evt: e });
+        });
+      }
+      dd2 = addDays(dd2, 1);
     }
   });
   return alertes;
@@ -9850,12 +9916,18 @@ function rendreApercuCloturePaie() {
 // de jours "réels" à vérifier.
 function afficherAlerteCrossMinuit(alertes) {
   const el = document.getElementById('cp-crossminuit-warning');
-  if (!alertes.length) { el.style.display = 'none'; return; }
+  const orph = alertes.orphelins || [];
+  if (!alertes.length && !orph.length) { el.style.display = 'none'; return; }
   const parEmp = {};
   alertes.forEach(a => { (parEmp[a.emp.id] ??= { emp: a.emp, jours: [] }).jours.push(a.dk); });
   const liste = Object.values(parEmp).map(x => `${x.emp.prenom} ${x.emp.nom} (${x.jours.map(dk => formatDateFR(isoToDate(dk))).join(', ')})`).join(' · ');
   el.style.display = '';
-  el.innerHTML = `🌙 <b>Service(s) à cheval sur minuit avec une débauche pas encore validée</b> — leurs heures seront sous-évaluées dans cette clôture, et ce sera invisible ensuite (la régularisation ne surveille que les jours anticipés, jamais les jours réels) : ${liste}. Valide leurs pointages avant de clôturer si possible, ou vérifie-les après coup et régularise manuellement.`;
+  const htmlNuit = alertes.length ? `🌙 <b>Service(s) à cheval sur minuit avec un pointage (embauche ou débauche) manquant ou pas encore validé</b> — leurs heures seront sous-évaluées dans cette clôture, et ce sera invisible ensuite (la régularisation ne surveille que les jours anticipés, jamais les jours réels) : ${liste}. Valide leurs pointages avant de clôturer si possible, ou vérifie-les après coup et régularise manuellement.` : '';
+  const parEmpO = {};
+  orph.forEach(o => { (parEmpO[o.emp.id] ??= { emp: o.emp, jours: new Set() }).jours.add(o.dk); });
+  const listeO = Object.values(parEmpO).map(x => `${x.emp.prenom} ${x.emp.nom} (${[...x.jours].map(dk => formatDateFR(isoToDate(dk))).join(', ')})`).join(' · ');
+  const htmlOrph = orph.length ? `🔗 <b>${orph.length} pointage(s) orphelin(s)</b> (tâche supprimée ou remplacée depuis) — non rattachés au planning, donc mal comptés. À rattacher dans l'onglet Validation avant de clôturer : ${listeO}.` : '';
+  el.innerHTML = [htmlNuit, htmlOrph].filter(Boolean).join('<br><br>');
 }
 
 async function rendreReglementAnticipation(mois, joursAAnticiper, emps, parEmploye) {
@@ -13372,11 +13444,11 @@ function renderPointagesTable(dk, data, wrap, modeLabels, ecartColor, ecartTxt, 
           const derniere = groupeFusionne[groupeFusionne.length - 1];
           const taskEmb = db.tasks.find(t => t.id === premiere.taskId);
 
-          const evtsEmb = evtsHier.filter(e => e.instId === premiere.id);
+          const evtsEmb = evtsEmbService(evtsHier, instsHierCross);
           const embEvt = evtsEmb.find(e => e.type === 'embauche' && e.statut !== 'attente') || null;
           const embEnAttente = evtsEmb.some(e => e.type === 'embauche' && e.statut === 'attente');
 
-          const evtsDeb = evts.filter(e => e.instId === derniere.id);
+          const evtsDeb = evtsDebService(evts, [...instsHierCross, ...groupeFusionne]);
           const debEvts2 = evtsDeb.filter(e => e.type === 'debauche' && e.statut !== 'attente');
           const debEvt = debEvts2[debEvts2.length - 1] || null;
           const debEnAttente = evtsDeb.some(e => e.type === 'debauche' && e.statut === 'attente');
@@ -13464,12 +13536,12 @@ function renderPointagesTable(dk, data, wrap, modeLabels, ecartColor, ecartTxt, 
           const taskEmb = db.tasks.find(t => t.id === premiere.taskId);
           const taskDeb = db.tasks.find(t => t.id === derniere.taskId);
 
-          const evtsEmb = evts.filter(e => e.instId === premiere.id);
+          const evtsEmb = evtsEmbService(evts, service);
           const embEvt = evtsEmb.find(e => e.type === 'embauche' && e.statut !== 'attente') || null;
           const embEnAttente = evtsEmb.some(e => e.type === 'embauche' && e.statut === 'attente');
 
           const evtsSourceDeb = dkDebauche === dk ? evts : dataDemain[emp.id] || [];
-          const evtsDeb = evtsSourceDeb.filter(e => e.instId === derniere.id);
+          const evtsDeb = evtsDebService(evtsSourceDeb, instsDemainChaine.length ? instsDemainChaine : (dkDebauche === dk ? service : [derniere]));
           const debEvts2 = evtsDeb.filter(e => e.type === 'debauche' && e.statut !== 'attente');
           const debEvt = debEvts2[debEvts2.length - 1] || null;
           const debEnAttente = evtsDeb.some(e => e.type === 'debauche' && e.statut === 'attente');
@@ -13663,7 +13735,11 @@ function collecterPointagesOrphelins(dk, data) {
 function construireBlocOrphelins(dk, data) {
   const orph = collecterPointagesOrphelins(dk, data);
   window._ptOrph = orph;
+  return construireBlocOrphelinsListe(orph, '');
+}
+function construireBlocOrphelinsListe(orph, pref) {
   if (!orph.length) return '';
+  const avecJour = pref === 'V';
   const fmtJ = d => d.slice(8) + '/' + d.slice(5, 7);
   const lignes = orph.map((o, i) => {
     const e = o.evt;
@@ -13673,22 +13749,24 @@ function construireBlocOrphelins(dk, data) {
     }).join('');
     return `<tr style="border-top:1px solid var(--border);">
       <td style="padding:6px 8px;">${escHtml(o.emp.prenom)} ${escHtml(o.emp.nom)}</td>
+      ${avecJour ? `<td style="padding:6px 8px;white-space:nowrap;">${fmtJ(o.dk)}</td>` : ''}
       <td style="padding:6px 8px;">${e.type === 'embauche' ? 'Embauche' : 'Débauche'}</td>
       <td style="padding:6px 8px;font-family:var(--mono);">${e.heure || '—'}${e.heureRetenue && e.heureRetenue !== e.heure ? ' → ' + e.heureRetenue : ''}</td>
       <td style="padding:6px 8px;font-size:11px;color:var(--text-dim);">${escHtml(e.statut || '')}</td>
-      <td style="padding:6px 8px;"><select id="orph-sel-${i}" style="max-width:340px;"><option value="">— choisir la tâche —</option>${options}</select></td>
-      <td style="padding:6px 8px;"><button class="btn btn-secondary btn-sm" onclick="rattacherPointageOrphelin(${i})">🔗 Rattacher</button></td>
+      <td style="padding:6px 8px;"><select id="orph-sel-${pref}${i}" style="max-width:340px;"><option value="">— choisir la tâche —</option>${options}</select></td>
+      <td style="padding:6px 8px;"><button class="btn btn-secondary btn-sm" onclick="rattacherPointageOrphelin(${i},'${pref}')">🔗 Rattacher</button></td>
     </tr>`;
   }).join('');
   return `<div style="margin-top:18px;border:1px solid var(--warning);border-radius:10px;padding:12px;">
     <div style="font-weight:700;margin-bottom:4px;">🔗 Pointages orphelins (${orph.length})</div>
     <div class="hint" style="margin-bottom:8px;">Ces pointages ne sont rattachés à aucune tâche du planning (tâche supprimée, remplacée ou écrasée depuis). Ils ne sont pas comptés correctement tant qu'ils restent orphelins : choisis la tâche à laquelle ils appartiennent.</div>
-    <div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:13px;"><tr><th style="text-align:left;">Employé</th><th style="text-align:left;">Type</th><th style="text-align:left;">Heure</th><th style="text-align:left;">Statut</th><th style="text-align:left;">Rattacher à</th><th></th></tr>${lignes}</table></div></div>`;
+    <div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:13px;"><tr><th style="text-align:left;">Employé</th>${avecJour ? '<th style="text-align:left;">Jour</th>' : ''}<th style="text-align:left;">Type</th><th style="text-align:left;">Heure</th><th style="text-align:left;">Statut</th><th style="text-align:left;">Rattacher à</th><th></th></tr>${lignes}</table></div></div>`;
 }
-async function rattacherPointageOrphelin(i) {
-  const o = window._ptOrph?.[i];
+async function rattacherPointageOrphelin(i, pref) {
+  pref = pref || '';
+  const o = (pref === 'V' ? window._ptOrphV : window._ptOrph)?.[i];
   if (!o || !fbDb) return;
-  const v = document.getElementById('orph-sel-' + i)?.value;
+  const v = document.getElementById('orph-sel-' + pref + i)?.value;
   if (v === '' || v === undefined) { notify('Choisis la tâche à laquelle rattacher ce pointage', 'warning'); return; }
   const c = o.cand[parseInt(v)];
   if (!c) return;
@@ -13697,6 +13775,7 @@ async function rattacherPointageOrphelin(i) {
     const t = db.tasks.find(tt => tt.id === c.inst.taskId);
     logAudit('Pointage rattaché', `${o.emp.prenom} ${o.emp.nom} — ${o.dk} — ${o.evt.type} ${o.evt.heureRetenue || o.evt.heure || ''} → ${t?.nom || 'Tâche'} (${c.dk})`);
     notify('Pointage rattaché');
+    if (pref === 'V') calculerValidation();
   } catch (err) {
     console.error('Rattachement pointage :', err);
     notify('Échec du rattachement : ' + err.message, 'danger');
@@ -13758,8 +13837,8 @@ function detecterChevauchementsRetenue(empId, dk, evtsJour, splitSeuil, override
 
   const intervalles = services.map(srv => {
     const prem = srv[0], dern = srv[srv.length - 1];
-    const embEvt = evts.find(e => e.instId === prem.id && e.type === 'embauche');
-    const debEvt = [...evts].reverse().find(e => e.instId === dern.id && e.type === 'debauche');
+    const embEvt = evtsEmbService(evts, srv).find(e => e.type === 'embauche');
+    const debEvt = [...evtsDebService(evts, srv)].reverse().find(e => e.type === 'debauche');
     if (!embEvt || !debEvt) return null;
     const heureEmb = heureEffective(embEvt), heureDeb = heureEffective(debEvt);
     if (!heureEmb || !heureDeb) return null;
@@ -13922,9 +14001,9 @@ function scanAnomalies(nbJours, callback) {
 
           // Cherche l'embauche de ce service parmi les pointages du jour de départ (hier si le
           // service chevauche le couperet, aujourd'hui sinon)
-          const embEvt = evtsEmbauche.find(e => e.type === 'embauche' && e.instId === premiere.id);
+          const embEvt = evtsEmbService(evtsEmbauche, service).find(e => e.type === 'embauche');
           // Cherche la débauche du service (sur la dernière tâche réelle, potentiellement un autre jour)
-          const debEvts = evtsDebauche.filter(e => e.type === 'debauche' && e.instId === derniere.id);
+          const debEvts = evtsDebService(evtsDebauche, (dkDebauche === dk && derniere === service[service.length - 1]) ? service : [derniere]).filter(e => e.type === 'debauche');
           const debEvt = debEvts[debEvts.length - 1] || null;
 
           // Hors tolérance en attente de validation
@@ -13952,6 +14031,15 @@ function scanAnomalies(nbJours, callback) {
         });
       });
     });
+    // v2.20.0 : pointages orphelins (instId absent du planning) sur toute la période scannée — jusqu'ici
+    // visibles seulement jour par jour dans l'onglet Pointages, donc jamais détectés s'ils n'étaient pas ouverts.
+    const orphelins = [];
+    jours.forEach(dk => {
+      const parEmp = dataByDay[dk];
+      if (!parEmp) return;
+      collecterPointagesOrphelins(dk, parEmp).forEach(o => orphelins.push(o));
+    });
+    anomalies.orphelins = orphelins;
     callback(anomalies);
   }
 
@@ -14075,8 +14163,9 @@ function calculerValidation() {
 
   scanAnomalies(nbJours, (anomalies) => {
     window._anomalies = anomalies;
+    window._ptOrphV = anomalies.orphelins || [];
     renderValidationList(anomalies);
-    updateValidationBadgeFromList(anomalies.length);
+    updateValidationBadgeFromList(anomalies.length + (anomalies.orphelins || []).length);
   });
 }
 
@@ -14087,8 +14176,9 @@ function formatJourLongFR(d) {
 
 function renderValidationList(anomalies) {
   const wrap = document.getElementById('va-wrap');
+  const blocOrphV = construireBlocOrphelinsListe(window._ptOrphV || [], 'V');
   if (!anomalies.length) {
-    wrap.innerHTML = '<div class="empty-state"><div class="ico">✅</div><p>Aucune anomalie à traiter sur cette période.</p></div>';
+    wrap.innerHTML = (window._ptOrphV || []).length ? blocOrphV : '<div class="empty-state"><div class="ico">✅</div><p>Aucune anomalie à traiter sur cette période.</p></div>';
     return;
   }
   const sorted = anomalies.map((a, idx) => ({ ...a, idx })).sort((a, b) => b.dk.localeCompare(a.dk));
@@ -14176,7 +14266,7 @@ function renderValidationList(anomalies) {
         <button class="btn btn-primary btn-sm" style="margin-top:8px;" onclick="validerAction(${a.idx},'manuel')">Confirmer</button>
       </div>
     </div>`;
-  }).join('');
+  }).join('') + blocOrphV;
 }
 
 function toggleManuel(idx) {
@@ -14255,7 +14345,7 @@ async function validerAction(idx, mode) {
     const modeLabel = { admin_reel: 'heure pointée', admin_planning: 'heure planning', admin_modifie: 'heure modifiée' }[modeValidation] || modeValidation;
     logAudit('Anomalie de pointage validée', `${a.emp.prenom} ${a.emp.nom} — ${a.dk} — ${a.typePointage} — ${modeLabel} : ${heureRetenue}`);
     notify('Pointage validé — visible dans Pointages');
-    updateValidationBadgeFromList(Math.max(0, (window._anomalies?.length || 1) - 1));
+    updateValidationBadgeFromList(Math.max(0, (window._anomalies?.length || 1) - 1) + (window._ptOrphV || []).length);
   }).catch(err => notify('Erreur : ' + err.message, 'danger'));
 }
 
@@ -14270,7 +14360,7 @@ function updateValidationBadgeFromList(count) {
 }
 function refreshValidationBadge() {
   if (!fbDb) return;
-  scanAnomalies(7, (anomalies) => updateValidationBadgeFromList(anomalies.length));
+  scanAnomalies(7, (anomalies) => updateValidationBadgeFromList(anomalies.length + (anomalies.orphelins || []).length));
 }
 
 // ===================================================
@@ -16713,8 +16803,10 @@ function confirmerAppliquerSemaineType() {
   const semainesCochees = [...document.querySelectorAll('.ast-sem-cb:checked')].map(cb => isoToDate(cb.dataset.monday));
   if (!semainesCochees.length) { notify('Sélectionne au moins une semaine', 'warning'); return; }
 
-  let totalPose = 0, totalCongeSkip = 0;
+  let totalPose = 0, totalCongeSkip = 0, totalVerrouSkip = 0, totalDoublonSkip = 0;
   semainesCochees.forEach(semaineDebut => {
+    // v2.20.0 : respecte le verrouillage des semaines passées (comme le reste du planning)
+    if (estSemaineVerrouillee(getMonday(semaineDebut))) { totalVerrouSkip++; return; }
     const days = getWeekDays(semaineDebut);
     days.forEach((d, idx) => {
       const dk = dateKey(d);
@@ -16727,8 +16819,14 @@ function confirmerAppliquerSemaineType() {
         if (dejaConge) { totalCongeSkip++; return; }
         if (!db.planning[empId]) db.planning[empId] = {};
         if (!db.planning[empId][dk]) db.planning[empId][dk] = [];
-        modeleJour.forEach(i => { db.planning[empId][dk].push({ ...i, id: uid() }); });
-        totalPose++;
+        // v2.20.0 : ne pas empiler une tâche identique déjà présente (ré-application = doublons, donc heures doublées)
+        let poseJour = 0;
+        modeleJour.forEach(i => {
+          const existe = db.planning[empId][dk].some(x => x.taskId === i.taskId && x.debut === i.debut && x.fin === i.fin && !!x.crosseMinuit === !!i.crosseMinuit);
+          if (existe) { totalDoublonSkip++; return; }
+          db.planning[empId][dk].push({ ...i, id: uid() }); poseJour++;
+        });
+        if (poseJour) totalPose++;
       });
     });
   });
@@ -16736,7 +16834,7 @@ function confirmerAppliquerSemaineType() {
   saveDB();
   closeModal('modal-appliquer-semainetype');
   logAudit('Semaine type appliquée', `${empIds.length} employé(s) — ${semainesCochees.length} semaine(s) sélectionnée(s)${totalCongeSkip ? ` — ${totalCongeSkip} jour(s) ignoré(s) (congé déjà posé)` : ''}`);
-  notify(`Modèle appliqué sur ${semainesCochees.length} semaine(s)${totalCongeSkip ? ` — ${totalCongeSkip} jour(s) de congé préservés, non écrasés` : ''}`);
+  notify(`Modèle appliqué sur ${semainesCochees.length - totalVerrouSkip} semaine(s)${totalCongeSkip ? ` — ${totalCongeSkip} jour(s) de congé préservés, non écrasés` : ''}${totalDoublonSkip ? ` — ${totalDoublonSkip} tâche(s) déjà présente(s) non dupliquée(s)` : ''}${totalVerrouSkip ? ` — ${totalVerrouSkip} semaine(s) verrouillée(s) ignorée(s)` : ''}`, totalVerrouSkip ? 'warning' : undefined);
   renderPlanning();
 }
 
