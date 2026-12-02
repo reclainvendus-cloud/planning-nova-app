@@ -90,10 +90,10 @@ body { background: var(--bg); color: var(--text); font-family: var(--sans); heig
 .btn-danger:hover { background: rgba(255,77,106,.25); }
 .btn-sm { padding: 5px 10px; font-size: 12px; }
 
-input, select { font-family: var(--sans); font-size: 14px; background: var(--surface2);
+input, select, textarea { font-family: var(--sans); font-size: 14px; background: var(--surface2);
   border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text); padding: 9px 12px;
   width: 100%; box-sizing: border-box; }
-input:focus, select:focus { outline: none; border-color: var(--accent); }
+input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); }
 label { display: block; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .8px;
   color: var(--text-muted); margin-bottom: 6px; }
 .form-group { margin-bottom: 14px; min-width: 0; }
@@ -1776,6 +1776,14 @@ table.pg td { border: 1px solid var(--border); padding: 0; vertical-align: top; 
       </div>
       <div id="ep-complet-list" style="max-height:200px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;padding:10px;"></div>
     </div>
+    <div class="form-group" style="margin-top:16px;">
+      <label for="ep-message">💬 Message joint au mail <span style="font-weight:400;color:var(--text-dim);">(facultatif)</span></label>
+      <textarea id="ep-message" rows="4" maxlength="1500" placeholder="Ex : Bonjour {prenom}, pensez à vérifier vos horaires de la semaine prochaine. Réunion d'équipe lundi à 14h." style="width:100%;resize:vertical;" oninput="majCompteurMessageEmail()"></textarea>
+      <div style="display:flex;justify-content:space-between;gap:10px;margin-top:4px;">
+        <span class="hint" style="margin:0;">S'affiche en haut de chaque mail, avant le planning. <b>{prenom}</b> est remplacé par le prénom du destinataire (« à tous » pour l'envoi par équipe).</span>
+        <span id="ep-message-compteur" class="hint" style="margin:0;white-space:nowrap;">0 / 1500</span>
+      </div>
+    </div>
     <div style="display:flex;gap:10px;margin-top:16px;align-items:center;">
       <button class="btn btn-primary" onclick="envoyerPlanning()">✉️ Envoyer</button>
       <button class="btn btn-secondary" onclick="closeModal('modal-email-planning')">Annuler</button>
@@ -2319,7 +2327,7 @@ table.pg td { border: 1px solid var(--border); padding: 0; vertical-align: top; 
 const DB_KEY = 'planningnova_data';
 // Version de l'appli — format AAAA-MM-JJ-NN, à incrémenter à chaque nouveau déploiement sur
 // GitHub Pages. Sert uniquement à détecter/annoncer les mises à jour, aucun impact sur les données.
-const APP_VERSION = '2.20.0';
+const APP_VERSION = '2.21.0';
 // Panier mensualisé (règle 4) : un taux HEBDOMADAIRE (5/semaine) lissé sur l'année puis divisé par
 // 12 — jamais "5 × nombre de semaines calendaires du mois affiché" (qui varie entre 4 et 5 selon
 // les mois et fausserait le total). 5 × 52 semaines ÷ 12 mois ≈ 21,67/mois, arrondi à 2 décimales.
@@ -2350,6 +2358,9 @@ function compareVersions(a, b) {
 // Historique des mises à jour — mis à jour à chaque nouvelle version livrée, un item par version
 // (la plus récente en premier). Affiché dans Paramètres > Nouveautés.
 const CHANGELOG = [
+  { v: '2.21.0', items: [
+    'Envoi du planning par mail : nouveau champ « 💬 Message joint au mail » (facultatif) — le texte s\'affiche en haut de chaque mail (individuel, par équipe et complet), retours à la ligne conservés. {prenom} est remplacé par le prénom du destinataire (« à tous » pour l\'envoi par équipe).',
+  ] },
   { v: '2.20.0', items: [
     'Pointages : un pointage reste rattaché à son service même si une tâche est insérée, ajoutée ou supprimée dans ce service après coup (paie, onglet Pointages, Validation et détection des chevauchements). Avant, il devenait invisible et les heures pouvaient être perdues.',
     'Validation : les pointages orphelins (tâche supprimée ou remplacée depuis) sont maintenant détectés sur les 7 jours (ou la période choisie), listés avec un bouton « Rattacher », et comptés dans la pastille du menu.',
@@ -14949,7 +14960,27 @@ function emailCompletToutCocher(v) {
   document.querySelectorAll('.ep-complet-cb:not(:disabled)').forEach(cb => cb.checked = v);
 }
 
+function majCompteurMessageEmail() {
+  const el = document.getElementById('ep-message'), c = document.getElementById('ep-message-compteur');
+  if (el && c) c.textContent = `${el.value.length} / 1500`;
+}
+// Bloc « message » inséré en haut du mail : texte échappé (jamais de HTML libre), retours à la ligne
+// conservés, {prenom} remplacé par le prénom du destinataire. Retourne '' si le message est vide.
+function blocMessageEmailHtml(texte, prenom) {
+  const brut = (texte || '').replace(/\r/g, '').trim();
+  if (!brut) return '';
+  const esc = brut.replace(/\{prenom\}/gi, prenom || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/\n/g, '<br>');
+  return `<div style="background:#1c1f2e;border:1px solid #2a2d3e;border-left:4px solid #5c6bc0;border-radius:10px;padding:14px 16px;margin:0 0 20px;font-size:14px;line-height:1.5;color:#f0f2ff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;"><div style="font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#8891b0;margin-bottom:6px;">💬 Message</div>${esc}</div>`;
+}
+function injecterMessageEmail(html, bloc) {
+  if (!bloc) return html;
+  const ouvertures = ['<div style="max-width:480px;margin:0 auto;padding:20px 16px 40px;">', '<div style="max-width:800px;margin:0 auto;">'];
+  for (const o of ouvertures) { if (html.includes(o)) return html.replace(o, o + bloc); }
+  return bloc + html;
+}
+
 async function envoyerPlanning() {
+  const messageEmail = document.getElementById('ep-message')?.value || '';
   const days = getWeekDays(pgWeekMonday);
   const weekLabel = formatWeekLabel(days[0]);
   const status = document.getElementById('ep-status');
@@ -15028,14 +15059,16 @@ async function envoyerPlanning() {
       if (envoi.type === 'individuel') {
         let html = emailPlanningHtml(envoi.emp, days);
         if (lienHtml) html = html.replace('</div>\n</body>', lienHtml + '</div>\n</body>');
+        html = injecterMessageEmail(html, blocMessageEmailHtml(messageEmail, envoi.emp.prenom));
         await brevoSendEmail({ to: envoi.emp.email, subject: `Votre planning — ${weekLabel}`, html });
       } else if (envoi.type === 'equipe') {
         let html = envoi.groupe.employes.map(e => emailPlanningHtml(e, days)).join('<hr style="margin:20px 0;border:none;border-top:2px solid #2a2d3e;">');
         if (lienHtml) html += lienHtml;
-        await brevoSendEmail({ to: envoi.email, subject: `Planning équipe ${envoi.groupe.equipe?.nom||''} — ${weekLabel}`, html: `<div style="background:#111318;padding:16px;font-family:Arial,sans-serif;">${html}</div>` });
+        await brevoSendEmail({ to: envoi.email, subject: `Planning équipe ${envoi.groupe.equipe?.nom||''} — ${weekLabel}`, html: `<div style="background:#111318;padding:16px;font-family:Arial,sans-serif;">${blocMessageEmailHtml(messageEmail, 'à tous')}${html}</div>` });
       } else {
         let html = emailPlanningCompletHtml(days);
         if (lienHtml) html = html.replace('</div>\n</body>', lienHtml + '</div>\n</body>');
+        html = injecterMessageEmail(html, blocMessageEmailHtml(messageEmail, envoi.emp.prenom));
         await brevoSendEmail({ to: envoi.emp.email, subject: `Planning complet — ${weekLabel}`, html });
       }
       ok++;
