@@ -608,16 +608,37 @@ body.ui-pro {
 .ui-pro label { letter-spacing: .6px; }
 .ui-pro .section-label { letter-spacing: 1px; }
 
-/* --- Grille du planning (2e interrupteur) --- */
-.ui-pro-grid .pg-wrap, .ui-pro-grid .cgt-wrap { border-radius: 12px; border-color: #1f2430; background: #12151c; }
-.ui-pro-grid table.pg th { background: #151922; font-size: 11px; letter-spacing: .6px; color: var(--text-muted); }
-.ui-pro-grid .pg-group-header, .ui-pro-grid .grw-row-group-title, .ui-pro-grid .gr-group-title, .ui-pro-grid .cgt-group-row {
-  background: #0f1218; color: #3ddbb0; letter-spacing: .8px; border-radius: 8px; }
-.ui-pro-grid .gr-emp-row { border-top: 1px solid #1b202b; }
-.ui-pro-grid .gr-emp-row:nth-child(even) { background: rgba(255,255,255,.015); }
-.ui-pro-grid .gr-emp-name, .ui-pro-grid .cgt-name-col { font-weight: 600; }
+/* --- Grille du planning (2e interrupteur) : style « maquette » --- */
+.ui-pro-grid .grw-wrap { border-radius: 14px; border-color: #1f2430; background: #0f1218; padding: 14px; }
+.ui-pro-grid .pg-wrap, .ui-pro-grid .cgt-wrap { border-radius: 14px; border-color: #1f2430; background: #0f1218; }
+.ui-pro-grid .grw-grid { column-gap: 8px; row-gap: 8px; }
+.ui-pro-grid .grw-head-cell { background: transparent; border: 0; border-bottom: 1px solid #232938; border-radius: 0; padding: 6px 6px 10px;
+  font-size: 12px; letter-spacing: .8px; color: var(--text-muted); }
+.ui-pro-grid .grw-head-cell span { font-size: 18px; font-weight: 700; color: var(--text); letter-spacing: 0; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.ui-pro-grid .grw-name-col { background: transparent; border: 0; padding: 8px 6px 8px 4px; font-size: 14px; }
+.ui-pro-grid .grw-cell { background: #12151c; border: 1px solid #1f2430; border-radius: 12px; }
+.ui-pro-grid .grw-prop { background: #12151c; }
+.ui-pro-grid .grw-half-matin, .ui-pro-grid .grw-half-pm { background: transparent; border-left: 0; }
+.ui-pro-grid .grw-half-matin::after, .ui-pro-grid .grw-half-pm::after { display: none; }
+.ui-pro-grid .grw-half-section + .grw-half-section { border-top: 1px dashed #232938; }
+.ui-pro-grid .grw-bar { border-radius: 8px; box-shadow: inset 3px 0 0 rgba(0,0,0,.28); }
+.ui-pro-grid .grw-bar-name { font-weight: 600; }
+.ui-pro-grid .grw-week-total { background: #151922; border: 1px solid #1f2430; border-radius: 12px; }
+.ui-pro-grid .grw-row-group-title, .ui-pro-grid .gr-group-title {
+  background: transparent; color: #3ddbb0; letter-spacing: 1px; border-radius: 0; border-bottom: 1px solid #1b202b; padding: 10px 6px 6px; }
+.ui-pro-grid .grw-row-group-dow { color: var(--text-dim); border-bottom: 1px solid #1b202b; }
+/* vue Jour / Édition */
+.ui-pro-grid .gr-track { background-image: repeating-linear-gradient(to right, #1b202b 0, #1b202b 0.5px, transparent 0.5px, transparent 4.1667%); background-color: #12151c; border-radius: 10px; }
+.ui-pro-grid .gr-track::before, .ui-pro-grid .gr-track::after { opacity: .35; }
+.ui-pro-grid .gr-bar { border-radius: 8px; box-shadow: inset 3px 0 0 rgba(0,0,0,.28); }
+.ui-pro-grid .gr-emp-row { border-top: 1px solid #1b202b; padding: 6px 0; }
+.ui-pro-grid .gr-emp-row:nth-child(even) { background: transparent; }
+.ui-pro-grid .gr-emp-name { font-size: 14px; }
+.ui-pro-grid table.pg th { background: transparent; border-bottom: 1px solid #232938; font-size: 12px; letter-spacing: .8px; color: var(--text-muted); }
+.ui-pro-grid table.pg td { border-color: #1b202b; }
+.ui-pro-grid .pg-group-header { background: #0f1218; color: #3ddbb0; letter-spacing: 1px; }
+.ui-pro-grid .pg-week-cell { background: #151922; border-radius: 10px; }
 .ui-pro-grid .gr-section-title { letter-spacing: .8px; color: var(--text-muted); }
-.ui-pro-grid .grw-week-total, .ui-pro-grid .pg-week-cell { background: #151922; border-radius: 8px; }
 </style>
 </head>
 <body>
