@@ -2471,7 +2471,7 @@ body.ui-pro {
 const DB_KEY = 'planningnova_data';
 // Version de l'appli — format AAAA-MM-JJ-NN, à incrémenter à chaque nouveau déploiement sur
 // GitHub Pages. Sert uniquement à détecter/annoncer les mises à jour, aucun impact sur les données.
-const APP_VERSION = '2.22.0';
+const APP_VERSION = '2.22.1';
 // Panier mensualisé (règle 4) : un taux HEBDOMADAIRE (5/semaine) lissé sur l'année puis divisé par
 // 12 — jamais "5 × nombre de semaines calendaires du mois affiché" (qui varie entre 4 et 5 selon
 // les mois et fausserait le total). 5 × 52 semaines ÷ 12 mois ≈ 21,67/mois, arrondi à 2 décimales.
@@ -13561,6 +13561,7 @@ function motifPointageCellule(r) {
   const html = ligne('E', r.embEvt) + ligne('D', r.debEvt);
   return html || '<span style="color:var(--text-dim);">—</span>';
 }
+function dkCourt(k) { const [, m, d] = k.split('-').map(Number); return d + '/' + m; }
 function renderPointagesTable(dk, data, wrap, modeLabels, ecartColor, ecartTxt, dataHier, dataDemain) {
     dataHier = dataHier || {};
     dataDemain = dataDemain || {};
@@ -13617,7 +13618,7 @@ function renderPointagesTable(dk, data, wrap, modeLabels, ecartColor, ecartTxt, 
           const serviceComplet = [...instsHierCross, ...groupeFusionne];
 
           if (embEvt || debEvt || enAttente) {
-            const prevuLabel = `${minToTime(premiere.debut)} – ${minToTime(derniere.fin)} (veille→auj.)`;
+            const prevuLabel = `${minToTime(premiere.debut)} – ${minToTime(derniere.fin)} (depuis ${dkCourt(dkHier)})`;
             const dureePrevue = serviceComplet.reduce((sum, i) => sum + ownDayMinutes(i) + postMinuitWorkMinutes(i), 0);
             const nuitMin = serviceComplet.reduce((sum, i) => sum + computeNuitMinutes(i.debut, i.fin, i.crosseMinuit), 0);
             const tachesLabel = serviceComplet.map(i => { const t = db.tasks.find(tt => tt.id === i.taskId); return t ? `<span class="dot" style="background:${t.color};display:inline-block;margin-right:4px;"></span>${t.nom}` : ''; }).join('<br>') + ' <span style="font-size:10px;color:var(--text-dim);">(veille → auj.)</span>';
@@ -13722,7 +13723,7 @@ function renderPointagesTable(dk, data, wrap, modeLabels, ecartColor, ecartTxt, 
             : service;
 
           const debutPrevu = minToTime(premiere.debut);
-          const finPrevu = (derniere.crosseMinuit || dkDebauche !== dk) ? minToTime(derniere.fin) + ' (lend.)' : minToTime(derniere.fin);
+          const finPrevu = (derniere.crosseMinuit || dkDebauche !== dk) ? minToTime(derniere.fin) + ` (→ ${dkCourt(dkDemain)})` : minToTime(derniere.fin);
           const prevuLabel = `${debutPrevu} – ${finPrevu}`;
           const dureePrevue = chaineAffichage.reduce((sum, i) => sum + ownDayMinutes(i) + postMinuitWorkMinutes(i), 0);
           const nuitMin = chaineAffichage.reduce((sum, i) => sum + computeNuitMinutes(i.debut, i.fin, i.crosseMinuit), 0);
