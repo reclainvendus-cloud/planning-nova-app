@@ -164,6 +164,24 @@ body::before {
 .scrollbar-thin::-webkit-scrollbar { width: 5px; }
 .scrollbar-thin::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
 .emp-grid, .today-tasks, .config-screen { scrollbar-width: thin; }
+
+/* ---------- Pop-up rappels flotte (véhicule du jour / oubli de rendu) ---------- */
+.modal-overlay { position: fixed; inset: 0; z-index: 50; display: none; align-items: center; justify-content: center; padding: 24px; background: rgba(5,8,20,.72); backdrop-filter: blur(4px); }
+.modal-overlay.show { display: flex; animation: fadeIn .2s ease; }
+.modal-box { width: 100%; max-width: 440px; max-height: 88vh; overflow-y: auto; background: linear-gradient(180deg,#1a2247,#141033); border: 1px solid var(--border); border-radius: 22px; padding: 26px 22px; text-align: center; box-shadow: 0 20px 60px rgba(0,0,0,.5); animation: pop .3s ease; }
+.modal-icon { font-size: 46px; margin-bottom: 8px; }
+.modal-title { font-size: 21px; font-weight: 800; margin-bottom: 14px; }
+.modal-body { text-align: left; }
+.modal-veh { display: flex; gap: 12px; align-items: center; padding: 10px 12px; background: rgba(255,255,255,.05); border-radius: 12px; margin-bottom: 8px; font-size: 15px; line-height: 1.35; }
+.modal-veh-img { width: 76px; height: 50px; object-fit: contain; background: rgba(255,255,255,.06); border-radius: 8px; flex-shrink: 0; }
+.modal-veh-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.modal-veh-time { font-family: var(--mono); font-size: 13px; color: var(--text-muted); }
+.modal-immat { font-family: var(--mono); font-size: 12px; color: var(--text-muted); }
+.modal-veh-warn b { color: var(--warning); }
+.modal-sub { font-size: 12px; color: var(--warning); margin-top: 3px; }
+.modal-foot { font-size: 13px; color: var(--text-muted); margin-top: 12px; text-align: center; }
+.modal-close-btn { margin-top: 20px; width: 100%; padding: 15px; border: none; border-radius: 14px; font-size: 16px; font-weight: 700; font-family: var(--sans); color: #fff; cursor: pointer; }
+.modal-close-btn:active { filter: brightness(.95); transform: scale(.99); }
 </style>
 </head>
 <body>
@@ -283,8 +301,19 @@ body::before {
   </div>
 </div>
 
+<!-- Pop-up de rappel (véhicule du jour à l'embauche / véhicule non rendu à la débauche) -->
+<div class="modal-overlay" id="rappel-modal">
+  <div class="modal-box">
+    <div class="modal-icon" id="rappel-modal-icon"></div>
+    <div class="modal-title" id="rappel-modal-title"></div>
+    <div class="modal-body" id="rappel-modal-body"></div>
+    <button class="modal-close-btn" id="rappel-modal-btn" onclick="fermerRappelModal()">J'ai bien noté</button>
+  </div>
+</div>
+
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-database-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
 
 <script>
 // ===================================================
@@ -437,6 +466,192 @@ function evaluerAutorisationMachine() {
 
 function updateOfflineBadge(offline) {
   document.getElementById('offline-badge').classList.toggle('show', offline);
+}
+
+// ===================================================
+// LIEN FLOTTE (FleetManager / gestion-flotte-63770) — LECTURE SEULE, 100% DÉFENSIF.
+// But : au pointage, rappeler à l'employé le(s) véhicule(s) qu'il devra prendre dans la journée,
+// et l'alerter (sans bloquer) s'il a oublié de rendre un véhicule. AUCUNE écriture côté flotte.
+// Si la flotte est injoignable ou mal configurée, les rappels ne s'affichent simplement pas —
+// le pointage n'est jamais impacté. On reproduit exactement le lien de FleetManager :
+// tourneeMapping[taskId] → tournée → véhicule.
+// ===================================================
+const FLEET_CONFIG = {
+  apiKey: "AIzaSyCjD0e3a_p7u_DYeX5Nm2YpFk7Sb6Vx6D0",
+  authDomain: "gestion-flotte-63770.firebaseapp.com",
+  projectId: "gestion-flotte-63770",
+  storageBucket: "gestion-flotte-63770.firebasestorage.app",
+  messagingSenderId: "373033944219",
+  appId: "1:373033944219:web:083a4b9cd539d65199b23e"
+};
+let fleetApp = null, fleetDb = null, fleetReady = false, _fleetLoadedAt = 0, _fleetChargeEnCours = false;
+let _fleetTourById = {}, _fleetVehById = {}, fleetMapping = {};
+
+function _urlRoot(u) { try { const x = new URL(u); return x.protocol + '//' + x.host; } catch (e) { return (u || '').replace(/\/+$/, ''); } }
+function _slugNom(s) { return (s || '').toString().normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); }
+
+// --- Images des véhicules (servies par Firebase Hosting de la flotte — aucun impact quota Firestore) ---
+// Adresse de base des images. Par défaut l'hébergement du projet flotte. À adapter si tu utilises un
+// domaine personnalisé pour FleetManager (ex : 'https://flotte.mondomaine.fr/vehicules/').
+const FLEET_IMG_BASE = 'https://gestion-flotte-63770.web.app/vehicules/';
+const FLEET_IMG_VER = 2; // doit correspondre à IMG_VER de l'appli véhicules
+function _vslug(s) { return (s || '').toString().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''); }
+function vehiculeImgFilename(v) {
+  if (!v) return '';
+  let base = v.imageModele ? v.imageModele : _vslug((v.marque || '') + '-' + (v.modele || ''));
+  if (!base) return '';
+  if (!v.imageModele && v.dimension) base = base + '-' + _vslug(v.dimension);
+  const coul = _vslug(v.couleur || '');
+  if (coul) base = base + '-' + coul;
+  return base;
+}
+function _fleetImgUrl(slug) { return FLEET_IMG_BASE + slug + '.png?v=' + FLEET_IMG_VER; }
+// Repli en cascade (onerror) : retire le dernier segment du nom (couleur, puis dimension) ; sinon masque.
+function vehiculeImgFallbackPt(img) {
+  const slug = img.getAttribute('data-slug') || '';
+  const parts = slug.split('-');
+  if (parts.length > 2) { parts.pop(); const s = parts.join('-'); img.setAttribute('data-slug', s); img.src = _fleetImgUrl(s); }
+  else { img.onerror = null; img.style.display = 'none'; }
+}
+function vehiculeImgTag(v) {
+  const slug = vehiculeImgFilename(v);
+  if (!slug) return '';
+  return `<img class="modal-veh-img" src="${_fleetImgUrl(slug)}" data-slug="${slug}" loading="lazy" onerror="vehiculeImgFallbackPt(this)">`;
+}
+
+function initFleet() {
+  if (fleetApp || typeof firebase === 'undefined' || !firebase.firestore) return;
+  try {
+    fleetApp = firebase.initializeApp(FLEET_CONFIG, 'fleet');
+    fleetDb = fleetApp.firestore();
+    chargerDonneesFlotte();
+  } catch (e) { console.warn('Fleet init (non bloquant):', e); }
+}
+
+async function chargerDonneesFlotte() {
+  if (!fleetDb || _fleetChargeEnCours) return;
+  _fleetChargeEnCours = true;
+  try {
+    const [tSnap, vSnap, dSnap] = await Promise.all([
+      fleetDb.collection('tournees').get(),
+      fleetDb.collection('vehicles').get(),
+      fleetDb.collection('depots').get(),
+    ]);
+    _fleetTourById = {}; tSnap.docs.forEach(d => _fleetTourById[d.id] = { id: d.id, ...d.data() });
+    _fleetVehById = {}; vSnap.docs.forEach(d => _fleetVehById[d.id] = { id: d.id, ...d.data() });
+    // Mapping tâche→tournée : celui du dépôt dont la base planning correspond à CETTE pointeuse ;
+    // sinon on fusionne tous les mappings (mono-dépôt, ou URL non renseignée côté flotte).
+    const depots = dSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+    const monUrl = _urlRoot((cfg.firebase && cfg.firebase.dburl) || '');
+    const mien = monUrl && depots.find(d => d.planningNova && _urlRoot(d.planningNova.databaseURL || '') === monUrl);
+    fleetMapping = {};
+    if (mien) fleetMapping = mien.tourneeMapping || {};
+    else depots.forEach(d => Object.assign(fleetMapping, d.tourneeMapping || {}));
+    fleetReady = true; _fleetLoadedAt = Date.now();
+  } catch (e) {
+    console.warn('Fleet data (non bloquant):', e); fleetReady = false;
+  } finally { _fleetChargeEnCours = false; }
+}
+
+// Véhicules que l'employé devra prendre aujourd'hui (uniquement les tâches mappées à une tournée flotte).
+function vehiculesPrevusAujourdhui(empId) {
+  const dk = dateKeyLocal(new Date());
+  const insts = ((planningSync[empId] && planningSync[empId][dk]) || []).slice().sort((a, b) => a.debut - b.debut);
+  const out = [], seen = new Set();
+  insts.forEach(i => {
+    const tourId = fleetMapping[i.taskId];
+    if (!tourId) return;                 // tâche sans véhicule (distribution, etc.) → ignorée
+    const tour = _fleetTourById[tourId];
+    if (!tour) return;
+    const veh = tour.vehicleId ? _fleetVehById[tour.vehicleId] : null;
+    const key = tourId + '|' + (veh ? veh.id : 'x') + '|' + i.debut;
+    if (seen.has(key)) return; seen.add(key);
+    out.push({ debut: i.debut, tourneeNom: tour.nom || 'Tournée', veh });
+  });
+  return out;
+}
+
+// Rapports « en cours » (véhicule non rendu) rattachés à cet employé, par correspondance de nom.
+async function rapportsEnCoursPourEmploye(emp) {
+  if (!fleetDb || !emp) return [];
+  const snap = await fleetDb.collection('rapports').where('statut', '==', 'en_cours').get();
+  const moi = _slugNom(`${emp.nom} ${emp.prenom}`);
+  const moiInv = _slugNom(`${emp.prenom} ${emp.nom}`);
+  return snap.docs.map(d => d.data()).filter(r => {
+    const c = _slugNom(r.chauffeur || '');
+    return c && (c === moi || c === moiInv);
+  });
+}
+
+// ---------- Pop-up générique ----------
+let _rappelModalApres = null;
+function ouvrirRappelModal(o) {
+  document.getElementById('rappel-modal-icon').textContent = o.icon || '';
+  document.getElementById('rappel-modal-title').textContent = o.titre || '';
+  document.getElementById('rappel-modal-body').innerHTML = o.corps || '';
+  const btn = document.getElementById('rappel-modal-btn');
+  btn.textContent = o.btnLabel || 'Fermer';
+  btn.style.background = o.couleur || 'var(--accent)';
+  _rappelModalApres = o.apres || null;
+  document.getElementById('rappel-modal').classList.add('show');
+}
+function fermerRappelModal() {
+  document.getElementById('rappel-modal').classList.remove('show');
+  const cb = _rappelModalApres; _rappelModalApres = null;
+  if (typeof cb === 'function') cb();
+}
+
+// Après validation d'un pointage : pop-up « véhicule(s) du jour » (embauche) ou « véhicule non rendu »
+// (débauche). Si une pop-up s'affiche, le chauffeur la ferme lui-même (le retour auto est annulé).
+async function declencherRappelApresPointage(type, retourAuto) {
+  const emp = currentEmp;
+  if (!emp) { retourAuto(); return; }
+
+  if (type === 'embauche') {
+    let list = [];
+    try { if (fleetReady) list = vehiculesPrevusAujourdhui(emp.id); } catch (e) {}
+    if (!list.length) { retourAuto(); return; }
+    const corps = list.map(x => {
+      const h = minToTime(x.debut);
+      if (x.veh) {
+        return `<div class="modal-veh">${vehiculeImgTag(x.veh)}<div class="modal-veh-info"><span class="modal-veh-time">${h}</span><span>${x.tourneeNom} → <b>N°${x.veh.matricule || '—'}</b>${x.veh.immat ? ` <span class="modal-immat">${x.veh.immat}</span>` : ''}</span></div></div>`;
+      }
+      return `<div class="modal-veh modal-veh-warn"><div class="modal-veh-info"><span class="modal-veh-time">${h}</span><span>${x.tourneeNom} → <b>véhicule non encore assigné</b><div class="modal-sub">Rapproche-toi de ton responsable.</div></span></div></div>`;
+    }).join('');
+    const titre = list.length > 1 ? `${list.length} véhicules à prendre aujourd'hui` : 'Votre véhicule du jour';
+    // Laisse voir ~1,1 s l'écran « Embauche enregistrée » avant la pop-up.
+    setTimeout(() => ouvrirRappelModal({
+      icon: '🚚', titre, couleur: 'var(--accent2)', btnLabel: "J'ai bien noté", apres: goToSelect,
+      corps: corps + `<div class="modal-foot">Merci de bien valider la prise en charge sur l'application véhicules.</div>`
+    }), 1100);
+    return;
+  }
+
+  if (type === 'debauche') {
+    let fait = false;
+    const secours = setTimeout(() => { if (!fait) { fait = true; retourAuto(); } }, 3500); // garde-temps si la flotte ne répond pas
+    try {
+      const ouverts = await rapportsEnCoursPourEmploye(emp);
+      if (fait) return;
+      fait = true; clearTimeout(secours);
+      if (!ouverts.length) { retourAuto(); return; }
+      const corps = ouverts.map(r => {
+        const v = _fleetVehById[r.vehiculeId];
+        const label = v ? `N°${v.matricule || '—'}${v.immat ? ` (${v.immat})` : ''}` : 'un véhicule';
+        const img = v ? vehiculeImgTag(v) : '';
+        return `<div class="modal-veh modal-veh-warn">${img}<div class="modal-veh-info">🚐 <b>${label}</b> — pas encore rendu</div></div>`;
+      }).join('');
+      ouvrirRappelModal({
+        icon: '⚠️', titre: 'Véhicule non rendu', couleur: 'var(--danger)', btnLabel: 'Compris', apres: goToSelect,
+        corps: corps + `<div class="modal-foot">Pense à bien valider le retour du véhicule sur l'application véhicules.</div>`
+      });
+    } catch (e) {
+      if (!fait) { fait = true; clearTimeout(secours); retourAuto(); }
+    }
+    return;
+  }
+
+  retourAuto();
 }
 
 // ===================================================
@@ -1287,7 +1502,9 @@ function showConfirmation(type, offline, seg, horsTolerance) {
   else if (horsTolerance) suffixe = ' — en attente de validation par l\'admin';
   sub.textContent = `À ${now.toLocaleTimeString('fr-FR').slice(0,5)}${label}${suffixe}`;
   showScreen('screen-confirm');
-  setTimeout(goToSelect, 2200);
+  // À l'embauche → pop-up « véhicule(s) du jour » ; à la débauche → pop-up « véhicule non rendu ».
+  // Si une pop-up s'affiche, elle remplace le retour automatique (le chauffeur la ferme lui-même).
+  declencherRappelApresPointage(type, () => setTimeout(goToSelect, 2200));
 }
 
 // ===================================================
@@ -1339,6 +1556,7 @@ function saveConfig() {
   if (pwd) cfg.password = pwd;
   saveConfigToStorage();
   initFirebase();
+  initFleet();
   const st = document.getElementById('config-status');
   st.className = 'config-status ok';
   st.textContent = 'Configuration enregistrée.';
@@ -1366,7 +1584,7 @@ function testConfigConnection() {
 // ===================================================
 tickClock();
 loadConfig();
-if (isConfigured()) { initFirebase(); renderEmpGrid(); }
+if (isConfigured()) { initFirebase(); initFleet(); renderEmpGrid(); }
 else { openConfigGate(); }
 </script>
 </body>
