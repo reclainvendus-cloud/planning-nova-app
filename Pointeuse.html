@@ -172,19 +172,19 @@ body::before {
 /* ---------- Pop-up rappels flotte (véhicule du jour / oubli de rendu) ---------- */
 .modal-overlay { position: fixed; inset: 0; z-index: 50; display: none; align-items: center; justify-content: center; padding: 24px; background: rgba(5,8,20,.72); backdrop-filter: blur(4px); }
 .modal-overlay.show { display: flex; animation: fadeIn .2s ease; }
-.modal-box { width: 100%; max-width: 440px; max-height: 88vh; overflow-y: auto; background: linear-gradient(180deg,#1a2247,#141033); border: 1px solid var(--border); border-radius: 22px; padding: 26px 22px; text-align: center; box-shadow: 0 20px 60px rgba(0,0,0,.5); animation: pop .3s ease; }
-.modal-icon { font-size: 46px; margin-bottom: 8px; }
-.modal-title { font-size: 21px; font-weight: 800; margin-bottom: 14px; }
+.modal-box { width: 100%; max-width: 680px; max-height: 92vh; overflow-y: auto; background: linear-gradient(180deg,#1a2247,#141033); border: 1px solid var(--border); border-radius: 26px; padding: 38px 34px; text-align: center; box-shadow: 0 24px 70px rgba(0,0,0,.55); animation: pop .3s ease; }
+.modal-icon { font-size: 66px; margin-bottom: 12px; }
+.modal-title { font-size: 30px; font-weight: 800; margin-bottom: 22px; }
 .modal-body { text-align: left; }
-.modal-veh { display: flex; gap: 12px; align-items: center; padding: 10px 12px; background: rgba(255,255,255,.05); border-radius: 12px; margin-bottom: 8px; font-size: 15px; line-height: 1.35; }
-.modal-veh-img { width: 76px; height: 50px; object-fit: contain; background: rgba(255,255,255,.06); border-radius: 8px; flex-shrink: 0; }
-.modal-veh-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.modal-veh-time { font-family: var(--mono); font-size: 13px; color: var(--text-muted); }
-.modal-immat { font-family: var(--mono); font-size: 12px; color: var(--text-muted); }
+.modal-veh { display: flex; gap: 16px; align-items: center; padding: 15px 18px; background: rgba(255,255,255,.05); border-radius: 16px; margin-bottom: 12px; font-size: 20px; line-height: 1.35; }
+.modal-veh-img { width: 124px; height: 80px; object-fit: contain; background: rgba(255,255,255,.06); border-radius: 10px; flex-shrink: 0; }
+.modal-veh-info { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.modal-veh-time { font-family: var(--mono); font-size: 17px; color: var(--text-muted); }
+.modal-immat { font-family: var(--mono); font-size: 15px; color: var(--text-muted); }
 .modal-veh-warn b { color: var(--warning); }
-.modal-sub { font-size: 12px; color: var(--warning); margin-top: 3px; }
-.modal-foot { font-size: 13px; color: var(--text-muted); margin-top: 12px; text-align: center; }
-.modal-close-btn { margin-top: 20px; width: 100%; padding: 15px; border: none; border-radius: 14px; font-size: 16px; font-weight: 700; font-family: var(--sans); color: #fff; cursor: pointer; }
+.modal-sub { font-size: 15px; color: var(--warning); margin-top: 4px; }
+.modal-foot { font-size: 17px; color: var(--text-muted); margin-top: 18px; text-align: center; line-height: 1.4; }
+.modal-close-btn { margin-top: 26px; width: 100%; padding: 20px; border: none; border-radius: 16px; font-size: 22px; font-weight: 700; font-family: var(--sans); color: #fff; cursor: pointer; }
 .modal-close-btn:active { filter: brightness(.95); transform: scale(.99); }
 </style>
 </head>
@@ -325,7 +325,7 @@ body::before {
 // ===================================================
 // STOCKAGE — totalement isolé de l'appli admin et de l'ancienne pointeuse
 // ===================================================
-const POINTEUSE_VERSION = 'v2.21.1'; // + connexion technique à la flotte (lecture Firestore authentifiée)
+const POINTEUSE_VERSION = 'v2.21.2'; // pop-up véhicule d'abord puis confirmation auto ; pop-up agrandie
 let _fleetStatutTxt = '…';
 function majBuildTag() {
   const el = document.getElementById('build-tag');
@@ -640,14 +640,17 @@ function fermerRappelModal() {
 
 // Après validation d'un pointage : pop-up « véhicule(s) du jour » (embauche) ou « véhicule non rendu »
 // (débauche). Si une pop-up s'affiche, le chauffeur la ferme lui-même (le retour auto est annulé).
-async function declencherRappelApresPointage(type, retourAuto) {
+// La pop-up (véhicule du jour / non rendu) passe EN PREMIER ; à sa fermeture, `apresPopup` est appelé
+// (= l'écran de confirmation « enregistré » qui disparaît tout seul vers la sélection des employés).
+// S'il n'y a pas de pop-up, `apresPopup` est appelé directement.
+async function declencherRappelApresPointage(type, apresPopup) {
   const emp = currentEmp;
-  if (!emp) { retourAuto(); return; }
+  if (!emp) { apresPopup(); return; }
 
   if (type === 'embauche') {
     let list = [];
     try { if (fleetReady) list = vehiculesPrevusAujourdhui(emp.id); } catch (e) {}
-    if (!list.length) { retourAuto(); return; }
+    if (!list.length) { apresPopup(); return; }
     const corps = list.map(x => {
       const h = minToTime(x.debut);
       if (x.veh) {
@@ -656,22 +659,21 @@ async function declencherRappelApresPointage(type, retourAuto) {
       return `<div class="modal-veh modal-veh-warn"><div class="modal-veh-info"><span class="modal-veh-time">${h}</span><span>${x.tourneeNom} → <b>véhicule non encore assigné</b><div class="modal-sub">Rapproche-toi de ton responsable.</div></span></div></div>`;
     }).join('');
     const titre = list.length > 1 ? `${list.length} véhicules à prendre aujourd'hui` : 'Votre véhicule du jour';
-    // Laisse voir ~1,1 s l'écran « Embauche enregistrée » avant la pop-up.
-    setTimeout(() => ouvrirRappelModal({
-      icon: '🚚', titre, couleur: 'var(--accent2)', btnLabel: "J'ai bien noté", apres: goToSelect,
+    ouvrirRappelModal({
+      icon: '🚚', titre, couleur: 'var(--accent2)', btnLabel: "J'ai bien noté", apres: apresPopup,
       corps: corps + `<div class="modal-foot">Merci de bien valider la prise en charge sur l'application véhicules.</div>`
-    }), 1100);
+    });
     return;
   }
 
   if (type === 'debauche') {
     let fait = false;
-    const secours = setTimeout(() => { if (!fait) { fait = true; retourAuto(); } }, 3500); // garde-temps si la flotte ne répond pas
+    const secours = setTimeout(() => { if (!fait) { fait = true; apresPopup(); } }, 3500); // garde-temps si la flotte ne répond pas
     try {
       const ouverts = await rapportsEnCoursPourEmploye(emp);
       if (fait) return;
       fait = true; clearTimeout(secours);
-      if (!ouverts.length) { retourAuto(); return; }
+      if (!ouverts.length) { apresPopup(); return; }
       const corps = ouverts.map(r => {
         const v = _fleetVehById[r.vehiculeId];
         const label = v ? `N°${v.matricule || '—'}${v.immat ? ` (${v.immat})` : ''}` : 'un véhicule';
@@ -679,16 +681,16 @@ async function declencherRappelApresPointage(type, retourAuto) {
         return `<div class="modal-veh modal-veh-warn">${img}<div class="modal-veh-info">🚐 <b>${label}</b> — pas encore rendu</div></div>`;
       }).join('');
       ouvrirRappelModal({
-        icon: '⚠️', titre: 'Véhicule non rendu', couleur: 'var(--danger)', btnLabel: 'Compris', apres: goToSelect,
+        icon: '⚠️', titre: 'Véhicule non rendu', couleur: 'var(--danger)', btnLabel: 'Compris', apres: apresPopup,
         corps: corps + `<div class="modal-foot">Pense à bien valider le retour du véhicule sur l'application véhicules.</div>`
       });
     } catch (e) {
-      if (!fait) { fait = true; clearTimeout(secours); retourAuto(); }
+      if (!fait) { fait = true; clearTimeout(secours); apresPopup(); }
     }
     return;
   }
 
-  retourAuto();
+  apresPopup();
 }
 
 // ===================================================
@@ -1526,26 +1528,30 @@ async function flushQueue() {
 setInterval(() => { try { if (fbConnected && getQueue().length) flushQueue(); } catch (e) {} }, 60000);
 
 function showConfirmation(type, offline, seg, horsTolerance) {
-  const check = document.getElementById('confirm-check');
-  const title = document.getElementById('confirm-title');
-  const sub = document.getElementById('confirm-sub');
-  if (type === 'embauche') {
-    check.style.background = 'rgba(46,204,113,.15)'; check.textContent = '✅';
-    title.textContent = 'Embauche enregistrée';
-  } else {
-    check.style.background = 'rgba(255,77,106,.15)'; check.textContent = '👋';
-    title.textContent = 'Débauche enregistrée';
-  }
-  const now = new Date();
-  const label = seg?.label ? ` — ${seg.label}` : '';
-  let suffixe = '';
-  if (offline) suffixe = ' — sera envoyé dès le retour de connexion';
-  else if (horsTolerance) suffixe = ' — en attente de validation par l\'admin';
-  sub.textContent = `À ${now.toLocaleTimeString('fr-FR').slice(0,5)}${label}${suffixe}`;
-  showScreen('screen-confirm');
-  // À l'embauche → pop-up « véhicule(s) du jour » ; à la débauche → pop-up « véhicule non rendu ».
-  // Si une pop-up s'affiche, elle remplace le retour automatique (le chauffeur la ferme lui-même).
-  declencherRappelApresPointage(type, () => setTimeout(goToSelect, 2200));
+  // Écran de confirmation « enregistré » (petit ✅ / 👋) qui s'affiche puis repart tout seul au menu.
+  const afficherConfirmEtRetour = () => {
+    const check = document.getElementById('confirm-check');
+    const title = document.getElementById('confirm-title');
+    const sub = document.getElementById('confirm-sub');
+    if (type === 'embauche') {
+      check.style.background = 'rgba(46,204,113,.15)'; check.textContent = '✅';
+      title.textContent = 'Embauche enregistrée';
+    } else {
+      check.style.background = 'rgba(255,77,106,.15)'; check.textContent = '👋';
+      title.textContent = 'Débauche enregistrée';
+    }
+    const now = new Date();
+    const label = seg?.label ? ` — ${seg.label}` : '';
+    let suffixe = '';
+    if (offline) suffixe = ' — sera envoyé dès le retour de connexion';
+    else if (horsTolerance) suffixe = ' — en attente de validation par l\'admin';
+    sub.textContent = `À ${now.toLocaleTimeString('fr-FR').slice(0,5)}${label}${suffixe}`;
+    showScreen('screen-confirm');
+    setTimeout(goToSelect, 2200);
+  };
+  // La pop-up (véhicule du jour à l'embauche / véhicule non rendu à la débauche) passe D'ABORD ;
+  // à sa fermeture, l'écran de confirmation s'affiche puis repart seul. Sans pop-up → confirmation directe.
+  declencherRappelApresPointage(type, afficherConfirmEtRetour);
 }
 
 // ===================================================
