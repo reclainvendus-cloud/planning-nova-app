@@ -3,6 +3,9 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
 <title>Pointeuse Nova</title>
 <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Syne:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <style>
@@ -164,6 +167,7 @@ body::before {
 .scrollbar-thin::-webkit-scrollbar { width: 5px; }
 .scrollbar-thin::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
 .emp-grid, .today-tasks, .config-screen { scrollbar-width: thin; }
+.build-tag { position: fixed; bottom: 16px; left: 14px; z-index: 5; font-size: 10px; font-family: var(--mono); color: rgba(255,255,255,.3); cursor: pointer; }
 
 /* ---------- Pop-up rappels flotte (véhicule du jour / oubli de rendu) ---------- */
 .modal-overlay { position: fixed; inset: 0; z-index: 50; display: none; align-items: center; justify-content: center; padding: 24px; background: rgba(5,8,20,.72); backdrop-filter: blur(4px); }
@@ -320,6 +324,13 @@ body::before {
 // ===================================================
 // STOCKAGE — totalement isolé de l'appli admin et de l'ancienne pointeuse
 // ===================================================
+const POINTEUSE_VERSION = 'v2.21.0'; // rappels flotte (véhicule du jour + oubli de rendu) en pop-up avec images
+let _fleetStatutTxt = '…';
+function majBuildTag() {
+  const el = document.getElementById('build-tag');
+  if (el) el.textContent = `Pointeuse ${POINTEUSE_VERSION} · flotte ${_fleetStatutTxt}`;
+}
+
 const CFG_KEY = 'pointeusenova_config';
 let cfg = { machine: '', firebase: {}, password: '' };
 let fbApp = null, fbDb = null, fbConnected = false;
@@ -521,7 +532,8 @@ function vehiculeImgTag(v) {
 }
 
 function initFleet() {
-  if (fleetApp || typeof firebase === 'undefined' || !firebase.firestore) return;
+  if (fleetApp) return;
+  if (typeof firebase === 'undefined' || !firebase.firestore) { _fleetStatutTxt = '✗ module absent'; majBuildTag(); return; }
   try {
     fleetApp = firebase.initializeApp(FLEET_CONFIG, 'fleet');
     fleetDb = fleetApp.firestore();
@@ -532,6 +544,7 @@ function initFleet() {
 async function chargerDonneesFlotte() {
   if (!fleetDb || _fleetChargeEnCours) return;
   _fleetChargeEnCours = true;
+  _fleetStatutTxt = '…'; majBuildTag();
   try {
     const [tSnap, vSnap, dSnap] = await Promise.all([
       fleetDb.collection('tournees').get(),
@@ -549,8 +562,11 @@ async function chargerDonneesFlotte() {
     if (mien) fleetMapping = mien.tourneeMapping || {};
     else depots.forEach(d => Object.assign(fleetMapping, d.tourneeMapping || {}));
     fleetReady = true; _fleetLoadedAt = Date.now();
+    _fleetStatutTxt = `✓ ${Object.keys(_fleetTourById).length} tourn., ${Object.keys(fleetMapping).length} mappées`;
+    majBuildTag();
   } catch (e) {
     console.warn('Fleet data (non bloquant):', e); fleetReady = false;
+    _fleetStatutTxt = '✗ injoignable'; majBuildTag();
   } finally { _fleetChargeEnCours = false; }
 }
 
@@ -1585,6 +1601,7 @@ function testConfigConnection() {
 // ===================================================
 tickClock();
 loadConfig();
+majBuildTag();
 if (isConfigured()) { initFirebase(); initFleet(); renderEmpGrid(); }
 else { openConfigGate(); }
 </script>
