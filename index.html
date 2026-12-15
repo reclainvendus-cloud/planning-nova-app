@@ -2471,7 +2471,7 @@ body.ui-pro {
 const DB_KEY = 'planningnova_data';
 // Version de l'appli — format AAAA-MM-JJ-NN, à incrémenter à chaque nouveau déploiement sur
 // GitHub Pages. Sert uniquement à détecter/annoncer les mises à jour, aucun impact sur les données.
-const APP_VERSION = '2.23.0';
+const APP_VERSION = '2.23.1';
 // Panier mensualisé (règle 4) : un taux HEBDOMADAIRE (5/semaine) lissé sur l'année puis divisé par
 // 12 — jamais "5 × nombre de semaines calendaires du mois affiché" (qui varie entre 4 et 5 selon
 // les mois et fausserait le total). 5 × 52 semaines ÷ 12 mois ≈ 21,67/mois, arrondi à 2 décimales.
@@ -2502,6 +2502,9 @@ function compareVersions(a, b) {
 // Historique des mises à jour — mis à jour à chaque nouvelle version livrée, un item par version
 // (la plus récente en premier). Affiché dans Paramètres > Nouveautés.
 const CHANGELOG = [
+  { v: '2.23.1', items: [
+    'Alertes qualité du planning : sur un jour FÉRIÉ, une tâche « non planifiée » peut être masquée exceptionnellement, au cas par cas (bouton « Masquer ce jour » — uniquement ce jour-là, cette tâche-là). Les alertes masquées restent listées en bas du bandeau avec un lien « réafficher ». Même prise en compte dans l\'écran Suivi des tâches.',
+  ] },
   { v: '2.23.0', items: [
     'Jours fériés : la tâche « Férié » peut désormais COHABITER avec des tâches de travail le même jour (ex. tâche de nuit commençant le soir du férié et passant minuit). Poser une tâche de travail ne supprime plus le Férié ; poser le Férié ne supprime plus le travail déjà planifié.',
     'Le Férié posé depuis la palette a par défaut la valeur d\'un jour (7h si le contrat n\'en donne pas, ou contrat ÷ jours travaillés), ajustable comme n\'importe quelle tâche. Il n\'attend aucun pointage, n\'apparaît pas à la pointeuse comme une tâche à pointer et ne crée plus de « chevauchement ».',
@@ -7281,7 +7284,21 @@ function renderSemainesNonValideesWidget(targetId) {
 
 // Tâches habituellement prévues certains jours (joursPrevu coché) mais où personne n'est affecté
 // ce jour-là dans la semaine visible.
-function detecterTachesNonPlanifiees(weekMonday) {
+// v2.23.1 — Sur un jour FÉRIÉ, une tâche habituellement prévue peut légitimement ne pas tourner :
+// l'alerte peut être masquée exceptionnellement, au cas par cas (tâche + jour), et réaffichée.
+function cleAlerteTacheMasquee(taskId, dk) { return taskId + '|' + dk; }
+function estAlerteTacheMasquee(taskId, dk) {
+  return !!(db.params.alertesTachesMasquees && db.params.alertesTachesMasquees[cleAlerteTacheMasquee(taskId, dk)]);
+}
+function masquerAlerteTache(taskId, dk, masquer) {
+  if (!db.params.alertesTachesMasquees) db.params.alertesTachesMasquees = {};
+  const k = cleAlerteTacheMasquee(taskId, dk);
+  if (masquer) db.params.alertesTachesMasquees[k] = 1; else delete db.params.alertesTachesMasquees[k];
+  saveDB();
+  refreshPlanningQualiteAlerts();
+  if (typeof renderRecapTaches === 'function' && document.getElementById('rt-wrap')?.innerHTML) renderRecapTaches();
+}
+function detecterTachesNonPlanifiees(weekMonday, inclureMasquees) {
   const alertes = [];
   const days = getWeekDays(weekMonday);
   const tachesAVerifier = db.tasks.filter(t => !t.conge && Array.isArray(t.joursPrevu) && t.joursPrevu.some(v => v));
@@ -7292,7 +7309,10 @@ function detecterTachesNonPlanifiees(weekMonday) {
       if (!task.joursPrevu[idxLunDim]) return;
       const dk = dateKey(d);
       const present = db.employes.some(emp => (db.planning[emp.id]?.[dk] || []).some(i => i.taskId === task.id));
-      if (!present) alertes.push({ task, dk, d });
+      if (present) return;
+      const masquee = estAlerteTacheMasquee(task.id, dk);
+      if (masquee && !inclureMasquees) return;
+      alertes.push({ task, dk, d, masquee, ferie: !!getJoursFeries(d.getFullYear())[dk] });
     });
   });
   return alertes;
@@ -7325,9 +7345,11 @@ function detecterChevauchements(weekMonday) {
 function renderPlanningQualiteAlertWidget(targetId, weekMonday) {
   const el = document.getElementById(targetId);
   if (!el) return;
-  const nonPlanifiees = detecterTachesNonPlanifiees(weekMonday);
+  const toutesNonPlanifiees = detecterTachesNonPlanifiees(weekMonday, true);
+  const nonPlanifiees = toutesNonPlanifiees.filter(a => !a.masquee);
+  const masquees = toutesNonPlanifiees.filter(a => a.masquee);
   const chevauchements = detecterChevauchements(weekMonday);
-  if (!nonPlanifiees.length && !chevauchements.length) { el.innerHTML = ''; return; }
+  if (!nonPlanifiees.length && !chevauchements.length && !masquees.length) { el.innerHTML = ''; return; }
 
   const moisNoms = ['Jan','Fév','Mar','Avr','Mai','Juin','Juil','Août','Sep','Oct','Nov','Déc'];
   const DOW_LONG = ['Dimanche','Lundi','Mardi','Mercredi','Jeudi','Vendredi','Samedi'];
@@ -7337,7 +7359,7 @@ function renderPlanningQualiteAlertWidget(targetId, weekMonday) {
   if (nonPlanifiees.length) {
     detailHtml += nonPlanifiees.map(a => `<div style="padding:6px 0;border-top:1px solid var(--border);">
       <span class="dot" style="background:${a.task.color};display:inline-block;margin-right:6px;"></span>
-      <strong>${a.task.nom}</strong> non planifiée le ${fmt(a.d)}
+      <strong>${a.task.nom}</strong> non planifiée le ${fmt(a.d)}${a.ferie ? ` <span style="color:var(--warning);">🔶 ${getJoursFeries(a.d.getFullYear())[a.dk]}</span> <button class="btn btn-secondary btn-sm" style="margin-left:6px;padding:2px 8px;font-size:11px;" title="Jour férié : ne plus afficher cette alerte pour ce jour uniquement" onclick="masquerAlerteTache('${a.task.id}','${a.dk}',true)">Masquer ce jour</button>` : ''}
     </div>`).join('');
   }
   if (chevauchements.length) {
@@ -7347,6 +7369,10 @@ function renderPlanningQualiteAlertWidget(targetId, weekMonday) {
   }
 
   const total = nonPlanifiees.length + chevauchements.length;
+  const masqueesHtml = masquees.length ? `<div style="margin-top:8px;padding-top:6px;border-top:1px dashed var(--border);font-size:12px;color:var(--text-dim);">
+      ${masquees.length} alerte${masquees.length > 1 ? 's' : ''} masquée${masquees.length > 1 ? 's' : ''} (jour férié) : ${masquees.map(a => `${a.task.nom} le ${fmt(a.d)} <a href="#" style="color:var(--accent);" onclick="masquerAlerteTache('${a.task.id}','${a.dk}',false);return false;">réafficher</a>`).join(' · ')}
+    </div>` : '';
+  if (!total) { el.innerHTML = `<div class="task-card" style="cursor:default;margin-bottom:16px;">${masqueesHtml}</div>`; return; }
   el.innerHTML = `<div class="task-card" style="cursor:default;border:2px solid var(--warning);background:rgba(245,166,35,.08);margin-bottom:16px;">
     <div style="display:flex;align-items:center;gap:12px;">
       <div style="font-size:24px;">⚠️</div>
@@ -7355,7 +7381,7 @@ function renderPlanningQualiteAlertWidget(targetId, weekMonday) {
         <div style="font-size:13px;color:var(--text-muted);">${nonPlanifiees.length ? nonPlanifiees.length + ' tâche(s) non planifiée(s)' : ''}${nonPlanifiees.length && chevauchements.length ? ' · ' : ''}${chevauchements.length ? chevauchements.length + ' chevauchement(s)' : ''}</div>
       </div>
     </div>
-    <div style="margin-top:10px;font-size:13px;">${detailHtml}</div>
+    <div style="margin-top:10px;font-size:13px;">${detailHtml}</div>${masqueesHtml}
   </div>`;
 }
 
@@ -17148,7 +17174,7 @@ function renderRecapTaches() {
       if (Array.isArray(task.joursPrevu) && task.joursPrevu[idx]) {
         bgStyle = noms.length
           ? 'background:rgba(46,204,113,.10);'
-          : 'background:rgba(255,77,106,.14);box-shadow:inset 0 0 0 1px rgba(255,77,106,.35);';
+          : (estAlerteTacheMasquee(task.id, dk) ? '' : 'background:rgba(255,77,106,.14);box-shadow:inset 0 0 0 1px rgba(255,77,106,.35);');
       }
       return `<td style="text-align:center;padding:8px 10px;font-size:13px;${bgStyle}">${contenu}</td>`;
     }).join('');
