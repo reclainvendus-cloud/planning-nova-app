@@ -2471,7 +2471,7 @@ body.ui-pro {
 const DB_KEY = 'planningnova_data';
 // Version de l'appli — format AAAA-MM-JJ-NN, à incrémenter à chaque nouveau déploiement sur
 // GitHub Pages. Sert uniquement à détecter/annoncer les mises à jour, aucun impact sur les données.
-const APP_VERSION = '2.23.1';
+const APP_VERSION = '2.23.2';
 // Panier mensualisé (règle 4) : un taux HEBDOMADAIRE (5/semaine) lissé sur l'année puis divisé par
 // 12 — jamais "5 × nombre de semaines calendaires du mois affiché" (qui varie entre 4 et 5 selon
 // les mois et fausserait le total). 5 × 52 semaines ÷ 12 mois ≈ 21,67/mois, arrondi à 2 décimales.
@@ -2502,6 +2502,9 @@ function compareVersions(a, b) {
 // Historique des mises à jour — mis à jour à chaque nouvelle version livrée, un item par version
 // (la plus récente en premier). Affiché dans Paramètres > Nouveautés.
 const CHANGELOG = [
+  { v: '2.23.2', items: [
+    'Férié : une tâche d\'absence nommée « Férié » créée à la main (catégorie Absences) est maintenant reconnue comme le vrai Férié — elle cohabite avec le travail au lieu de l\'effacer (et d\'être effacée). Elle passe dans la section « 🔶 Jour férié » de la palette, uniquement sur un jour férié.',
+  ] },
   { v: '2.23.1', items: [
     'Alertes qualité du planning : sur un jour FÉRIÉ, une tâche « non planifiée » peut être masquée exceptionnellement, au cas par cas (bouton « Masquer ce jour » — uniquement ce jour-là, cette tâche-là). Les alertes masquées restent listées en bas du bandeau avec un lien « réafficher ». Même prise en compte dans l\'écran Suivi des tâches.',
   ] },
@@ -5299,6 +5302,7 @@ function computeFrequenceTaches(empId) {
 }
 
 function renderPalette() {
+  normaliserTachesFerie();
   const filterSel = document.getElementById('dj-cat-filter');
   const curFilter = filterSel.value;
   filterSel.innerHTML = '<option value="">Toutes les catégories</option>' +
@@ -5368,6 +5372,7 @@ function onChipDragStart(ev, taskId) { ev.dataTransfer.setData('text/plain', tas
 // (même directement glissé depuis la palette, pas seulement via le module Congés) retire toutes
 // les tâches de travail déjà présentes ce jour-là.
 function appliquerExclusionCongeTravail(empId, dk, task) {
+  normaliserTachesFerie();
   if (!db.planning[empId] || !db.planning[empId][dk]) return;
   const estC = i => !!db.tasks.find(t => t.id === i.taskId)?.conge;
   const estF = i => !!db.tasks.find(t => t.id === i.taskId)?.ferie;
@@ -5408,6 +5413,7 @@ function construireInstanceDepuisTache(task, debut) {
 }
 
 function onChipDoubleClick(taskId) {
+  normaliserTachesFerie();
   const task = db.tasks.find(t => t.id === taskId);
   if (!task) return;
   const durMin = ((task.dureeH || 0) * 60 + (task.dureeM || 0)) || 60;
@@ -5437,6 +5443,7 @@ function initDjTrackEvents() {
 
 function onTrackDrop(e) {
   e.preventDefault();
+  normaliserTachesFerie();
   if (!verifierSemaineModifiable(djCurrentDate)) return;
   const taskId = e.dataTransfer.getData('text/plain');
   const task = db.tasks.find(t => t.id === taskId);
@@ -8798,7 +8805,19 @@ function getCongeTaskIdDuJour(empId, dk) {
 // validée pour neutraliser le Compteur & modulation / Récap paie, et détection de son remplacement
 // par une vraie tâche de travail pour déclencher la majoration).
 const TACHE_FERIE_ID = 'task_systeme_ferie';
+// v2.23.2 — Une tâche d'absence créée À LA MAIN et nommée « Férié » (rangée dans la catégorie
+// Absences) n'avait pas le marqueur ferie:true : elle se comportait comme un congé classique
+// (poser le Férié effaçait le travail, poser du travail effaçait le Férié). On lui pose le marqueur.
+function normaliserTachesFerie() {
+  let change = false;
+  (db.tasks || []).forEach(t => {
+    if (t && t.conge && !t.ferie && /^\s*f[ée]ri[ée]s?\s*$/i.test(t.nom || '')) { t.ferie = true; change = true; }
+  });
+  if (change) { try { saveDB(); } catch (e) { console.error(e); } }
+  return change;
+}
 function getOrCreateTacheFerie() {
+  normaliserTachesFerie();
   let t = db.tasks.find(t => t.id === TACHE_FERIE_ID || t.ferie === true);
   if (!t) {
     t = {
