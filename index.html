@@ -2471,7 +2471,7 @@ body.ui-pro {
 const DB_KEY = 'planningnova_data';
 // Version de l'appli — format AAAA-MM-JJ-NN, à incrémenter à chaque nouveau déploiement sur
 // GitHub Pages. Sert uniquement à détecter/annoncer les mises à jour, aucun impact sur les données.
-const APP_VERSION = '2.22.1';
+const APP_VERSION = '2.23.0';
 // Panier mensualisé (règle 4) : un taux HEBDOMADAIRE (5/semaine) lissé sur l'année puis divisé par
 // 12 — jamais "5 × nombre de semaines calendaires du mois affiché" (qui varie entre 4 et 5 selon
 // les mois et fausserait le total). 5 × 52 semaines ÷ 12 mois ≈ 21,67/mois, arrondi à 2 décimales.
@@ -2502,6 +2502,11 @@ function compareVersions(a, b) {
 // Historique des mises à jour — mis à jour à chaque nouvelle version livrée, un item par version
 // (la plus récente en premier). Affiché dans Paramètres > Nouveautés.
 const CHANGELOG = [
+  { v: '2.23.0', items: [
+    'Jours fériés : la tâche « Férié » peut désormais COHABITER avec des tâches de travail le même jour (ex. tâche de nuit commençant le soir du férié et passant minuit). Poser une tâche de travail ne supprime plus le Férié ; poser le Férié ne supprime plus le travail déjà planifié.',
+    'Le Férié posé depuis la palette a par défaut la valeur d\'un jour (7h si le contrat n\'en donne pas, ou contrat ÷ jours travaillés), ajustable comme n\'importe quelle tâche. Il n\'attend aucun pointage, n\'apparaît pas à la pointeuse comme une tâche à pointer et ne crée plus de « chevauchement ».',
+    'Total planning, Récap paie, Clôture Paie, Compteur & modulation : les heures du Férié restent créditées EN PLUS des heures travaillées ce jour-là ; les heures travaillées pendant la journée du férié (00h-24h) sont majorées comme « férié travaillé ». Le bouton « Mettre en férié » garde son comportement (remplace les tâches du jour).',
+  ] },
   { v: '2.22.0', items: [
     'Nouvelle interface (optionnelle) : menu en 4 sections (Quotidien, Équipe, Paie, Exploitation) avec icônes filaires, barre du haut et boutons repensés, nouveau style de la grille du planning. S\'active dans Paramètres > Options ou via le lien en bas du menu, par navigateur ; décocher revient immédiatement à l\'ancien aspect. Aucun calcul ni donnée modifié.',
   ] },
@@ -4339,12 +4344,14 @@ function getTotalSemainePlanning(emp, days) {
     const ferieMin = insts.reduce((s, i) => s + (db.tasks.find(t => t.id === i.taskId)?.ferie ? ownDayMinutes(i) : 0), 0);
     const jourTravail = dayTotalMinutes(emp.id, dk) - ferieMin;
     travail += jourTravail;
-    if (jourTravail > 0) return;
     const ferieInst = insts.find(i => db.tasks.find(t => t.id === i.taskId)?.ferie);
+    // v2.23.0 — un Férié posé EN PLUS de travail (ex. tâche de nuit commençant le soir du férié)
+    // reste crédité : ses heures sont dues et s'ajoutent au travail planifié.
+    if (jourTravail > 0 && !ferieInst) return;
     const congeInst = insts.find(i => { const t = db.tasks.find(t2 => t2.id === i.taskId); return t?.conge && !t?.ferie; });
     if (ferieInst) {
       credit += ferieMin > 0 ? ferieMin : getCreditCongeJourMin(emp, d);
-      absenceCompte = true;
+      if (jourTravail === 0) absenceCompte = true;
     } else if (congeInst) {
       const cred = getCreditCongeJourMin(emp, d);
       if (congeCompteVersHS(congeInst.taskId)) { credit += cred; creditCP += cred; absenceCompte = true; }
@@ -5359,11 +5366,28 @@ function onChipDragStart(ev, taskId) { ev.dataTransfer.setData('text/plain', tas
 // les tâches de travail déjà présentes ce jour-là.
 function appliquerExclusionCongeTravail(empId, dk, task) {
   if (!db.planning[empId] || !db.planning[empId][dk]) return;
-  if (task?.conge) {
-    db.planning[empId][dk] = []; // le congé remplace tout, travail et autres congés
+  const estC = i => !!db.tasks.find(t => t.id === i.taskId)?.conge;
+  const estF = i => !!db.tasks.find(t => t.id === i.taskId)?.ferie;
+  if (task?.ferie) {
+    // v2.23.0 — Le Férié COHABITE avec le travail : il remplace seulement les autres congés (et un
+    // éventuel Férié déjà posé, pour ne pas le doubler), jamais les tâches de travail.
+    db.planning[empId][dk] = db.planning[empId][dk].filter(i => !estC(i));
+  } else if (task?.conge) {
+    db.planning[empId][dk] = []; // le congé remplace tout, travail, Férié et autres congés
   } else {
-    db.planning[empId][dk] = db.planning[empId][dk].filter(i => !db.tasks.find(t => t.id === i.taskId)?.conge);
+    // Une tâche de travail retire un vrai congé, mais conserve le Férié (ses heures restent dues).
+    db.planning[empId][dk] = db.planning[empId][dk].filter(i => !estC(i) || estF(i));
   }
+}
+
+// Instance « Férié » posée depuis la palette : durée par défaut = valeur d'un jour pour l'employé
+// (contrat ÷ jours travaillés, 7h si indéterminée), ajustable ensuite comme n'importe quelle tâche.
+function construireInstanceFerieA(empId, dk, debut) {
+  const emp = getEmpById(empId);
+  const tache = getOrCreateTacheFerie();
+  const dur = emp ? dureeFerieAutoMin(emp, isoToDate(dk)) : 420;
+  const d0 = Math.max(0, Math.min(debut, 1439 - dur));
+  return { id: uid(), taskId: tache.id, debut: d0, fin: Math.min(1439, d0 + dur), crosseMinuit: false };
 }
 
 // Construit l'instance planifiée d'une tâche de la bibliothèque à partir de son heure de début et de sa
@@ -5391,10 +5415,11 @@ function onChipDoubleClick(taskId) {
     const insts = getDayInsts();
     const dernier = insts.length ? Math.max(...insts.map(i => i.crosseMinuit ? 1440 : i.fin)) : 480;
     debut = Math.min(1440 - 15, dernier);
-    notify('Aucune heure de début définie pour cette tâche — ajoutée à la suite', 'warning');
+    if (task.ferie) debut = 480; // le Férié n'est pas « à la suite » : posé par défaut à 08:00, ajustable
+    else notify('Aucune heure de début définie pour cette tâche — ajoutée à la suite', 'warning');
   }
   appliquerExclusionCongeTravail(djCurrentEmp, djCurrentDate, task);
-  getDayInsts().push(construireInstanceDepuisTache(task, debut));
+  getDayInsts().push(task.ferie ? construireInstanceFerieA(djCurrentEmp, djCurrentDate, debut) : construireInstanceDepuisTache(task, debut));
   saveDB();
   renderTrack();
   renderPlanning();
@@ -5419,7 +5444,7 @@ function onTrackDrop(e) {
   debut = Math.max(0, Math.min(1440 - 15, debut));
   const durMin = ((task.dureeH || 0) * 60 + (task.dureeM || 0)) || 60;
   appliquerExclusionCongeTravail(djCurrentEmp, djCurrentDate, task);
-  getDayInsts().push(construireInstanceDepuisTache(task, debut));
+  getDayInsts().push(task.ferie ? construireInstanceFerieA(djCurrentEmp, djCurrentDate, debut) : construireInstanceDepuisTache(task, debut));
   saveDB();
   renderTrack();
   renderPlanning();
@@ -5430,6 +5455,8 @@ function markOverlaps(insts) {
   for (let a = 0; a < insts.length; a++) {
     for (let b = a+1; b < insts.length; b++) {
       const A = insts[a], B = insts[b];
+      // Le Férié (heures dues, jamais travaillées) ne « chevauche » aucune tâche.
+      if (db.tasks.find(t => t.id === A.taskId)?.ferie || db.tasks.find(t => t.id === B.taskId)?.ferie) continue;
       const aEnd = A.crosseMinuit ? 1440 : A.fin, bEnd = B.crosseMinuit ? 1440 : B.fin;
       if (A.debut < bEnd && B.debut < aEnd) { set.add(A.id); set.add(B.id); }
     }
@@ -8683,7 +8710,7 @@ function calculerPaniersJourNuit(empId, dk, pointagesParAnnee, splitSeuil, modeA
     aTravaille = pointeMin > 0;
     legalNuit = calculerPanierNuitLegal(empId, dk, pointagesParAnnee, splitSeuil).eligible;
   }
-  const estAbsence = estJourCongePose(empId, dk);
+  const estAbsence = (db.planning[empId]?.[dk] || []).some(i => { const t = db.tasks.find(tt => tt.id === i.taskId); return t?.conge && !t?.ferie; });
 
   const insts = (db.planning[empId]?.[dk] || []).filter(i => !db.tasks.find(t => t.id === i.taskId)?.conge);
   const tacheDeclenchePanierJour = insts.some(i => db.tasks.find(t => t.id === i.taskId)?.panier);
@@ -9673,7 +9700,7 @@ function calculerHeuresSupSemaineReelle(empId, weekMondayStr, pointagesParAnnee,
         weekReductionContrat += creditMin;
       }
     } else {
-      weekPtContrat += reel.pointeMin;
+      weekPtContrat += reel.pointeMin + (reel.pointeMin > 0 ? calculerFerieMinJour(empId, dateKey(d)) : 0);
     }
   }
   const contratMin = Math.max(0, getContratMinPourDate(emp, weekMondayStr) - weekReductionContrat);
@@ -10208,7 +10235,7 @@ function construireLigneCloture(empId, dk, statutCloture, valeurs, pointagesParA
   const planMinAffiche = statutCloture === 'Anticipé' ? valeurs.planMin : valeurs.planifieMin;
   const pointeMinAffiche = statutCloture === 'Anticipé' ? valeurs.planMin : valeurs.pointeMin;
   const estPremierMai = dk.slice(5) === '05-01';
-  const ferieTravaille = !!info.nomFerie && pointeMinAffiche > 0 && !info.congeFerieMin;
+  const ferieTravaille = !!info.nomFerie && pointeMinAffiche > 0; // v2.23.0 : majoré même si un Férié chômé est aussi posé ce jour-là
   const pctMajoration = ferieTravaille ? (estPremierMai ? 100 : (db.params.majorationFerieAutrePct || 0)) : 0;
   const heuresMajorees = pctMajoration > 0 ? Math.round(pointeMinAffiche * pctMajoration / 100) : 0;
   // Paniers/découchage : toujours calculés via les 4 règles combinées (voir
@@ -10244,6 +10271,7 @@ function construireLigneCloture(empId, dk, statutCloture, valeurs, pointagesParA
     nuitMin: valeurs.nuitMin, nuitPenibleMin: valeurs.nuitPenibleMin ?? 0, nuitPenible: (valeurs.nuitPenibleMin ?? 0) >= PENIBILITE_SEUIL_NUIT_MIN ? 1 : 0, panierJour: paniers.panierJour, panierNuit: paniers.panierNuit, panierNuitBordure, primesJour: valeurs.primesJour, decouchageJour: paniers.decouchage,
     congeLabel: info.congeLabel, congeTaskId: info.congeTaskId, congeFerieMin: info.congeFerieMin, nomFerie: info.nomFerie,
     ferieTravaille, pctMajoration, heuresMajorees, statutCloture,
+    ferieCreditTravailleMin: (info.congeFerieMin > 0 && pointeMinAffiche > 0) ? info.congeFerieMin : 0,
     embInfo: embDeb?.embInfo || null, debInfo: embDeb?.debInfo || null, ecartEmb: embDeb?.ecartEmb ?? null, ecartDeb: embDeb?.ecartDeb ?? null,
     pauseJourMin: embDeb?.pauseJourMin ?? null,
   };
@@ -10344,7 +10372,7 @@ async function construireDonneesCloturePaie(mois, dateClotureKey, emps, joursAnt
             weekReductionContrat += creditMinNonCompte;
           }
         } else {
-          weekPtContrat += ligneRetour.pointeMin;
+          weekPtContrat += ligneRetour.pointeMin + (ligneRetour.ferieCreditTravailleMin || 0);
           weekPtReel += ligneRetour.pointeMin;
         }
         dRetour = addDays(dRetour, 1);
@@ -10384,11 +10412,12 @@ async function construireDonneesCloturePaie(mois, dateClotureKey, emps, joursAnt
         for (let dd = addDays(dernierJour, 1); dd <= dimancheSemaine; dd = addDays(dd, 1)) {
           const dkk = dateKey(dd);
           const v = calculerAnticipationJour(emp.id, dkk, splitSeuil, false);
-          if (v.estConge) {
+          const ferieTrav = v.planMin > 0 ? calculerFerieMinJour(emp.id, dkk) : 0;
+          if (v.estConge && !(ferieTrav > 0)) {
             const fer = !!getJoursFeries(dd.getFullYear())[dkk];
             const cred = getCreditCongeJourMin(emp, dd);
             if (fer || congeCompteVersHS(v.congeTaskId)) { ptC += cred; absence = true; if (!fer) credCP += cred; } else red += cred;
-          } else { ptC += v.planMin; reel += v.planMin; extMin += v.planMin; }
+          } else { ptC += v.planMin + ferieTrav; reel += v.planMin; extMin += v.planMin; }
         }
         const cm = Math.max(0, getContratMinPourDate(emp, weekKey) - weekReductionContrat - red);
         ptC -= excedentCreditCongeSemaine(credCP + weekCreditCP, cm);
@@ -10430,7 +10459,7 @@ async function construireDonneesCloturePaie(mois, dateClotureKey, emps, joursAnt
       // Durée brute/pause : uniquement disponibles pour un jour RÉEL (voir construireLigneCloture,
       // pauseJourMin reste null pour un jour anticipé, faute de vrai pointage à mesurer).
       if (ligne.pauseJourMin !== null && ligne.pointeMin > 0) { weekBrute += ligne.pointeMin + ligne.pauseJourMin; weekPause += ligne.pauseJourMin; }
-      const ferieChomeJour = (ligne.congeFerieMin > 0 && ligne.pointeMin === 0) ? ligne.congeFerieMin : 0;
+      const ferieChomeJour = ligne.congeFerieMin > 0 ? ligne.congeFerieMin : 0;
       empFerieChomeMin += ferieChomeJour;
 
       if (ligne.pointeMin === 0 && (ligne.nomFerie || ligne.congeLabel)) {
@@ -10450,8 +10479,12 @@ async function construireDonneesCloturePaie(mois, dateClotureKey, emps, joursAnt
           empAbsenceNonCompteParType[labelType] = (empAbsenceNonCompteParType[labelType] || 0) + creditMin;
         }
       } else {
-        weekPtContrat += ligne.pointeMin;
+        weekPtContrat += ligne.pointeMin + (ligne.ferieCreditTravailleMin || 0);
         weekPtReel += ligne.pointeMin;
+        if (ligne.ferieCreditTravailleMin > 0) {
+          const labelF = ligne.nomFerie || 'Férié';
+          empAbsenceCompteParType[labelF] = (empAbsenceCompteParType[labelF] || 0) + ligne.ferieCreditTravailleMin;
+        }
       }
 
       if (ligne.ferieTravaille) { empFerieTravailleJours++; empHeuresMajorees += ligne.heuresMajorees; }
@@ -11206,6 +11239,9 @@ async function calculerCartesCompteurPures(depuisStr, equipeFiltre, jusquauStr) 
         }
       } else {
         weekPtReel += pointeMin;
+        // v2.23.0 — Férié chômé + travail le même jour : heures du Férié créditées en plus.
+        const ferieMinTrav = calculerFerieMinJour(emp.id, dk);
+        if (ferieMinTrav > 0) weekCredit += ferieMinTrav;
       }
     });
     const dernierJour = isoToDate(jours[jours.length - 1]);
@@ -11472,6 +11508,7 @@ function renderClotureBilan(id) {
 // Libellé uniforme pour la colonne "Congé" d'une ligne jour, réutilisé par le CSV, l'Excel et les
 // emails — priorité au congé posé (explicite), sinon signale un jour férié (travaillé ou non).
 function libelleCongeJour(l) {
+  if (l.congeLabel && l.congeFerieMin > 0 && l.ferieTravaille) return `${l.congeLabel} (${minToHM(l.congeFerieMin)}) + 🔶 travaillé${l.pctMajoration > 0 ? ` (+${l.pctMajoration}%)` : ''}`;
   if (l.congeLabel) return l.congeLabel + (l.congeFerieMin > 0 ? ` (${minToHM(l.congeFerieMin)})` : '');
   if (l.ferieTravaille) return `🔶 Férié travaillé${l.pctMajoration > 0 ? ` (+${l.pctMajoration}%)` : ''}`;
   if (l.nomFerie) return `🔶 Férié`;
@@ -12091,7 +12128,8 @@ function renderRecapPaieEnrichi(emps, jours, pointagesParAnnee, afficherTous, de
       const nuitPenibleMinJour = pointeMin > 0 ? nuitPenibleReelMin : nuitPenibleMinPlanning(insts, instsHierCross);
       const nuitPenibleJour = nuitPenibleMinJour >= PENIBILITE_SEUIL_NUIT_MIN ? 1 : 0;
 
-      const ecartMin = pointeMin > 0 ? pointeMin - planMin : null;
+      // v2.23.0 : le Férié chômé posé en plus du travail est dû, pas « manquant » — neutralisé de l'écart du jour.
+      const ecartMin = pointeMin > 0 ? pointeMin - (planMin - congeFerieMin) : null;
       const dayWeekKey = dateKey(getMonday(d));
 
       // --- Détails embauche/débauche (prévue/pointée/retenue) pour l'affichage détaillé ---
@@ -12129,7 +12167,7 @@ function renderRecapPaieEnrichi(emps, jours, pointagesParAnnee, afficherTous, de
       weekPanierJour += panierJour; weekPanierNuit += panierNuit + panierNuitBordure; weekPrimes += primesJour; weekDecouchage += decouchageJour;
       // Cumule les heures de férié CHÔMÉ (pas travaillé) — sert à neutraliser "Écart planning" plus
       // bas, sans jamais retirer ces heures de "Planifié" (qui doit bien les inclure, comme demandé).
-      const ferieChomeMinJour = (congeFerieMin > 0 && pointeMin === 0) ? congeFerieMin : 0;
+      const ferieChomeMinJour = congeFerieMin > 0 ? congeFerieMin : 0; // v2.23.0 : même si du travail est posé/pointé ce jour-là
       weekFerieChomeMin += ferieChomeMinJour;
       empFerieChomeMin += ferieChomeMinJour;
       // weekPtContrat sert UNIQUEMENT à comparer au contrat (Écart contrat / Heures sup) — jamais
@@ -12161,6 +12199,13 @@ function renderRecapPaieEnrichi(emps, jours, pointagesParAnnee, afficherTous, de
       } else {
         weekPtContrat += pointeMin;
         weekPtReel += pointeMin;
+        // v2.23.0 — Férié chômé + travail le même jour : les heures du Férié restent dues et
+        // créditent le contrat de la semaine (sans jamais compter comme du « pointé »).
+        if (congeFerieMin > 0) {
+          weekPtContrat += congeFerieMin;
+          const labelF = getJoursFeries(d.getFullYear())[dk] || 'Férié';
+          empAbsenceCompteParType[labelF] = (empAbsenceCompteParType[labelF] || 0) + congeFerieMin;
+        }
       }
       empPlannifie += planMin; empPointe += pointeMin; empNuit += nuitMin; empNuitsPen += nuitPenibleJour;
       empPanier += panierJour; empPanierNuit += panierNuit + panierNuitBordure; empPrimes += primesJour; empDecouchage += decouchageJour;
@@ -12329,7 +12374,8 @@ function renderRecapPaieEnrichi(emps, jours, pointagesParAnnee, afficherTous, de
       }
       const isWE = l.dow === 0 || l.dow === 6;
       const rowBg = isWE ? 'rgba(255,255,255,.02)' : '';
-      if (l.congeLabel) return `<tr style="background:${rowBg};">
+      const ferieEtTravail = l.congeFerieMin > 0 && (l.pointeMin > 0 || (l.planMin - l.congeFerieMin) > 0);
+      if (l.congeLabel && !ferieEtTravail) return `<tr style="background:${rowBg};">
         <td style="padding:6px 8px;font-size:12px;color:${isWE ? 'var(--warning)' : 'var(--text-muted)'};">${DOW[l.dow]} ${l.d.getDate()}/${l.d.getMonth()+1}</td>
         <td colspan="${totalCols - 1}" style="padding:6px 8px;font-size:12px;color:var(--text-muted);font-style:italic;">${l.congeLabel}${l.congeFerieMin > 0 ? ` <span style="color:var(--warning);font-style:normal;font-weight:600;">(${minToHM(l.congeFerieMin)})</span>` : ''}</td>
       </tr>`;
@@ -12338,7 +12384,7 @@ function renderRecapPaieEnrichi(emps, jours, pointagesParAnnee, afficherTous, de
         <td colspan="${totalCols - 1}" style="padding:6px 8px;font-size:12px;color:${l.nomFerie ? 'var(--warning)' : 'var(--text-dim)'};" title="${l.nomFerie || ''}">${l.nomFerie ? `🔶 Férié — ${l.nomFerie}` : 'Repos'}</td>
       </tr>`;
       return `<tr style="background:${rowBg};border-top:1px solid var(--border);">
-        <td style="padding:6px 8px;font-size:12px;color:${isWE ? 'var(--warning)' : 'var(--text)'};">${DOW[l.dow]} ${l.d.getDate()}/${l.d.getMonth()+1}${l.pointeHorsPlanning > 0 ? ' <span title="Comprend du hors planning / dépannage" style="color:var(--warning);">🔧</span>' : ''}${l.ferieTravaille ? ` <span title="Férié travaillé — ${l.nomFerie}${l.pctMajoration > 0 ? ` — majoration ${l.pctMajoration}% (+${minToHM(l.heuresMajorees)})` : ' — aucune majoration paramétrée'}" style="color:var(--warning);">🔶</span>` : ''}</td>
+        <td style="padding:6px 8px;font-size:12px;color:${isWE ? 'var(--warning)' : 'var(--text)'};">${DOW[l.dow]} ${l.d.getDate()}/${l.d.getMonth()+1}${l.pointeHorsPlanning > 0 ? ' <span title="Comprend du hors planning / dépannage" style="color:var(--warning);">🔧</span>' : ''}${l.congeFerieMin > 0 ? ` <span title="Férié chômé ${minToHM(l.congeFerieMin)} (heures dues, en plus du travail)" style="color:var(--warning);font-size:10px;">Férié ${minToHM(l.congeFerieMin)}</span>` : ''}${l.ferieTravaille ? ` <span title="Férié travaillé — ${l.nomFerie}${l.pctMajoration > 0 ? ` — majoration ${l.pctMajoration}% (+${minToHM(l.heuresMajorees)})` : ' — aucune majoration paramétrée'}" style="color:var(--warning);">🔶</span>` : ''}</td>
         <td style="padding:6px 8px;font-size:12px;color:var(--text-muted);">${l.embInfo?.prevu || '?'}${l.embInfo?.veille ? '(v)' : ''} – ${l.debInfo?.prevu || '?'}${l.debInfo?.lendemain ? '(l)' : ''}</td>
         <td style="padding:6px 8px;font-family:var(--mono);text-align:center;">${minToHM(l.planMin)}</td>
         ${colonnesActives.map(c => celluleColonne(c.id, l)).join('')}
@@ -13109,7 +13155,8 @@ function scannerConflitsCongeTravail() {
     Object.keys(plan).forEach(dk => {
       const insts = plan[dk] || [];
       if (!insts.length) return;
-      const congeInsts = insts.filter(i => db.tasks.find(t => t.id === i.taskId)?.conge);
+      // Le Férié peut cohabiter avec du travail : ce n'est pas un conflit.
+      const congeInsts = insts.filter(i => { const t = db.tasks.find(tt => tt.id === i.taskId); return t?.conge && !t?.ferie; });
       const travailInsts = insts.filter(i => !db.tasks.find(t => t.id === i.taskId)?.conge);
       if (congeInsts.length && travailInsts.length) {
         conflits.push({
