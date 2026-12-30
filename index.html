@@ -2471,7 +2471,7 @@ body.ui-pro {
 const DB_KEY = 'planningnova_data';
 // Version de l'appli — format AAAA-MM-JJ-NN, à incrémenter à chaque nouveau déploiement sur
 // GitHub Pages. Sert uniquement à détecter/annoncer les mises à jour, aucun impact sur les données.
-const APP_VERSION = '2.23.2';
+const APP_VERSION = '2.23.3';
 // Panier mensualisé (règle 4) : un taux HEBDOMADAIRE (5/semaine) lissé sur l'année puis divisé par
 // 12 — jamais "5 × nombre de semaines calendaires du mois affiché" (qui varie entre 4 et 5 selon
 // les mois et fausserait le total). 5 × 52 semaines ÷ 12 mois ≈ 21,67/mois, arrondi à 2 décimales.
@@ -2502,6 +2502,9 @@ function compareVersions(a, b) {
 // Historique des mises à jour — mis à jour à chaque nouvelle version livrée, un item par version
 // (la plus récente en premier). Affiché dans Paramètres > Nouveautés.
 const CHANGELOG = [
+  { v: '2.23.3', items: [
+    'Validation / Pointages — « Pointages orphelins » : nouveau bouton 🗑️ Supprimer sur chaque ligne (supprime UNIQUEMENT ce pointage, avec confirmation, copie conservée dans le journal d\'audit). Avant, seul « Rattacher » existait : un pointage dont l\'employé n\'avait plus aucune tâche ce jour-là ne pouvait ni être rattaché (liste vide) ni supprimé.',
+  ] },
   { v: '2.23.2', items: [
     'Férié : une tâche d\'absence nommée « Férié » créée à la main (catégorie Absences) est maintenant reconnue comme le vrai Férié — elle cohabite avec le travail au lieu de l\'effacer (et d\'être effacée). Elle passe dans la section « 🔶 Jour férié » de la palette, uniquement sur un jour férié.',
   ] },
@@ -14004,8 +14007,8 @@ function construireBlocOrphelinsListe(orph, pref) {
       <td style="padding:6px 8px;">${e.type === 'embauche' ? 'Embauche' : 'Débauche'}</td>
       <td style="padding:6px 8px;font-family:var(--mono);">${e.heure || '—'}${e.heureRetenue && e.heureRetenue !== e.heure ? ' → ' + e.heureRetenue : ''}</td>
       <td style="padding:6px 8px;font-size:11px;color:var(--text-dim);">${escHtml(e.statut || '')}</td>
-      <td style="padding:6px 8px;"><select id="orph-sel-${pref}${i}" style="max-width:340px;"><option value="">— choisir la tâche —</option>${options}</select></td>
-      <td style="padding:6px 8px;"><button class="btn btn-secondary btn-sm" onclick="rattacherPointageOrphelin(${i},'${pref}')">🔗 Rattacher</button></td>
+      <td style="padding:6px 8px;"><select id="orph-sel-${pref}${i}" style="max-width:340px;"><option value="">${o.cand.length ? '— choisir la tâche —' : '— aucune tâche ce jour-là —'}</option>${options}</select></td>
+      <td style="padding:6px 8px;white-space:nowrap;"><button class="btn btn-secondary btn-sm" onclick="rattacherPointageOrphelin(${i},'${pref}')">🔗 Rattacher</button> <button class="btn btn-danger btn-sm" title="Supprimer uniquement ce pointage" onclick="supprimerPointageOrphelin(${i},'${pref}')">🗑️ Supprimer</button></td>
     </tr>`;
   }).join('');
   return `<div style="margin-top:18px;border:1px solid var(--warning);border-radius:10px;padding:12px;">
@@ -14030,6 +14033,28 @@ async function rattacherPointageOrphelin(i, pref) {
   } catch (err) {
     console.error('Rattachement pointage :', err);
     notify('Échec du rattachement : ' + err.message, 'danger');
+  }
+}
+
+// v2.23.3 — Supprime UN SEUL pointage orphelin (jamais le reste de la journée de l'employé).
+// Le contenu complet de l'événement est conservé dans le journal d'audit pour pouvoir le recréer.
+async function supprimerPointageOrphelin(i, pref) {
+  pref = pref || '';
+  const o = (pref === 'V' ? window._ptOrphV : window._ptOrph)?.[i];
+  if (!o || !fbDb || !o.evt?.key) return;
+  const e = o.evt;
+  const jour = formatDateFR(isoToDate(o.dk));
+  if (!confirm(`Supprimer ce pointage orphelin ?\n\n${o.emp.prenom} ${o.emp.nom} — ${jour}\n${e.type === 'embauche' ? 'Embauche' : 'Débauche'} ${e.heureRetenue || e.heure || ''} (${e.statut || ''})\n\nSeul ce pointage est supprimé, pas le reste de la journée. Action irréversible (son contenu reste dans le journal d'audit).`)) return;
+  try {
+    await fbDb.ref(`pointages/${o.dk.slice(0, 4)}/${o.dk}/${o.emp.id}/evenements/${e.key}`).remove();
+    let sauvegarde = '';
+    try { sauvegarde = JSON.stringify(e); } catch (x) {}
+    logAudit('Pointage orphelin supprimé', `${o.emp.prenom} ${o.emp.nom} — ${o.dk} — ${e.type} ${e.heureRetenue || e.heure || ''} — copie : ${sauvegarde}`);
+    notify('Pointage orphelin supprimé');
+    if (pref === 'V') calculerValidation();
+  } catch (err) {
+    console.error('Suppression pointage orphelin :', err);
+    notify('Échec de la suppression : ' + err.message, 'danger');
   }
 }
 
