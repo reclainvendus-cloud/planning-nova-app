@@ -2471,7 +2471,7 @@ body.ui-pro {
 const DB_KEY = 'planningnova_data';
 // Version de l'appli — format AAAA-MM-JJ-NN, à incrémenter à chaque nouveau déploiement sur
 // GitHub Pages. Sert uniquement à détecter/annoncer les mises à jour, aucun impact sur les données.
-const APP_VERSION = '2.23.3';
+const APP_VERSION = '2.23.4';
 // Panier mensualisé (règle 4) : un taux HEBDOMADAIRE (5/semaine) lissé sur l'année puis divisé par
 // 12 — jamais "5 × nombre de semaines calendaires du mois affiché" (qui varie entre 4 et 5 selon
 // les mois et fausserait le total). 5 × 52 semaines ÷ 12 mois ≈ 21,67/mois, arrondi à 2 décimales.
@@ -2502,6 +2502,9 @@ function compareVersions(a, b) {
 // Historique des mises à jour — mis à jour à chaque nouvelle version livrée, un item par version
 // (la plus récente en premier). Affiché dans Paramètres > Nouveautés.
 const CHANGELOG = [
+  { v: '2.23.4', items: [
+    'Récap paie / Clôture — « Durée brute » et « Pause » : un écart de plus de 4h entre deux services d\'une même date (matin puis soir) n\'est plus compté comme une pause (ex : 24h00 brut / −16h30 de pause pour 7h30 net). Le net et les heures supplémentaires ne changent pas.'
+  ] },
   { v: '2.23.3', items: [
     'Validation / Pointages — « Pointages orphelins » : nouveau bouton 🗑️ Supprimer sur chaque ligne (supprime UNIQUEMENT ce pointage, avec confirmation, copie conservée dans le journal d\'audit). Avant, seul « Rattacher » existait : un pointage dont l\'employé n\'avait plus aucune tâche ce jour-là ne pouvait ni être rattaché (liste vide) ni supprimé.',
   ] },
@@ -8458,7 +8461,10 @@ function construireEmbDebInfo(empId, dk, pointagesParAnnee, splitSeuil) {
   let pauseJourMin = insts.reduce((s, i) => s + prePauseMinutes(i), 0) + instsHierCross.reduce((s, i) => s + postPauseMinutes(i), 0);
   for (let i = 1; i < instsAujProprement.length; i++) {
     const gap = instsAujProprement[i].debut - instsAujProprement[i - 1].fin;
-    if (gap > splitSeuil) pauseJourMin += gap;
+    // v2.23.4 : un écart supérieur à 4h entre deux services d'une même date (ex: service du matin
+    // 00:30–05:30 puis service du soir 22:00) est un temps de repos, pas une pause : il ne doit
+    // pas gonfler « durée brute » / « pause » (Noé 22/12 : brut 24h00 / pause −16h30 pour 7h30 net).
+    if (gap > splitSeuil && gap <= 240) pauseJourMin += gap;
   }
 
   let embInfo = null, debInfo = null;
