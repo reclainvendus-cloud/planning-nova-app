@@ -2483,7 +2483,7 @@ body.ui-pro {
 const DB_KEY = 'planningnova_data';
 // Version de l'appli — format AAAA-MM-JJ-NN, à incrémenter à chaque nouveau déploiement sur
 // GitHub Pages. Sert uniquement à détecter/annoncer les mises à jour, aucun impact sur les données.
-const APP_VERSION = '2.24.0';
+const APP_VERSION = '2.24.1';
 // Panier mensualisé (règle 4) : un taux HEBDOMADAIRE (5/semaine) lissé sur l'année puis divisé par
 // 12 — jamais "5 × nombre de semaines calendaires du mois affiché" (qui varie entre 4 et 5 selon
 // les mois et fausserait le total). 5 × 52 semaines ÷ 12 mois ≈ 21,67/mois, arrondi à 2 décimales.
@@ -2514,6 +2514,9 @@ function compareVersions(a, b) {
 // Historique des mises à jour — mis à jour à chaque nouvelle version livrée, un item par version
 // (la plus récente en premier). Affiché dans Paramètres > Nouveautés.
 const CHANGELOG = [
+  { v: '2.24.1', items: [
+    'Validation > Habitudes : un cas validé quitte la liste (replié dans « décisions validées »). Valider « Repos habituel » propose de cocher le jour dans la fiche de l\'employé.'
+  ] },
   { v: '2.24.0', items: [
     'Validation — nouveau bloc « Habitudes à confirmer » : pour une absence posée sur un jour probablement de repos (historique des 6 dernières semaines) et pour chaque férié travaillé, l\'appli suggère « repos habituel / jour normal » ou « travail habituel (+10 %) / exceptionnel (+100 %) » ; rien n\'est appliqué sans ta validation. La Clôture Paie est bloquée tant qu\'un cas reste en attente.',
     'Paramètres > Congés — nouveaux réglages : « Le férié chômé compte vers les HS (oui/non) », « Férié travaillé : réduire le férié au complément de la journée (oui/non) », majoration du travail férié habituel (10 % par défaut). Valeurs par défaut = comportement précédent.'
@@ -7737,15 +7740,28 @@ function rendreHabitudesValidation() {
       <div style="display:flex;gap:6px;flex-wrap:wrap;">${btn(v1, l1)}${btn(v2, l2)}${c.decision ? `<button class="btn btn-sm btn-secondary" onclick="validerHabitude('${c.type}','${c.empId}','${c.dk}',null)" title="Annuler la décision">↩︎</button>` : ''}</div>
     </div>`;
   };
-  const nbAttente = cas.filter(c => !c.decision).length;
+  const attente = cas.filter(c => !c.decision), valides = cas.filter(c => c.decision);
   box.innerHTML = `<div class="task-card" style="cursor:default;margin-top:18px;">
-    <div class="section-label" style="margin-top:0;">🧭 Habitudes à confirmer ${nbAttente ? `<span class="flag-badge" style="color:var(--warning);">${nbAttente} en attente</span>` : '<span class="flag-badge">tout validé</span>'}</div>
-    <div class="hint" style="margin-bottom:6px;">Déduit de l'historique des ${HABITUDE_SEMAINES} dernières semaines. Rien n'est appliqué sans ta décision ; la clôture de paie est bloquée tant qu'un cas reste en attente.</div>
-    ${cas.map(ligne).join('')}
+    <div class="section-label" style="margin-top:0;">🧭 Habitudes à confirmer ${attente.length ? `<span class="flag-badge" style="color:var(--warning);">${attente.length} en attente</span>` : '<span class="flag-badge">tout validé</span>'}</div>
+    <div class="hint" style="margin-bottom:6px;">Déduit de l'historique des ${HABITUDE_SEMAINES} dernières semaines. Rien n'est appliqué sans ta décision ; la clôture de paie est bloquée tant qu'un cas reste en attente. Un cas validé quitte cette liste (il reste consultable ci-dessous).</div>
+    ${attente.map(ligne).join('')}
+    ${valides.length ? `<details style="margin-top:10px;"><summary style="cursor:pointer;font-size:12px;color:var(--text-muted);">✅ ${valides.length} décision${valides.length > 1 ? 's' : ''} validée${valides.length > 1 ? 's' : ''} (voir / modifier)</summary>${valides.map(ligne).join('')}</details>` : ''}
   </div>`;
 }
 function validerHabitude(type, empId, dk, val) {
   setHabitudeDecision(type, empId, dk, val);
+  // « Repos habituel » validé sur un jour qui n'est pas coché dans la fiche : proposer de le cocher
+  // pour que ce jour de repos soit pris en compte partout et pour les prochaines semaines.
+  if (type === 'repos' && val === 'repos') {
+    const emp = getEmpById(empId), dow = isoToDate(dk).getDay();
+    if (emp && !estJourReposHabituel(empId, dow)) {
+      const nomJ = ['dimanche', 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi'][dow];
+      if (confirm(`Cocher aussi « ${nomJ} » dans les jours de repos de la fiche de ${emp.prenom} ${emp.nom} ?\n\nLe ${nomJ} sera alors considéré comme jour de repos habituel pour tous ses calculs (crédit CP, etc.), pas seulement pour ce jour.`)) {
+        emp.reposJours = [...new Set([...getReposJours(empId), dow])].sort((a, b) => a - b);
+        notify(`${nomJ.charAt(0).toUpperCase() + nomJ.slice(1)} ajouté aux jours de repos de ${emp.prenom} ${emp.nom}`);
+      }
+    }
+  }
   saveDB();
   rendreHabitudesValidation();
   notify(val ? 'Décision enregistrée' : 'Décision annulée');
