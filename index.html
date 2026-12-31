@@ -1128,6 +1128,7 @@ body.ui-pro {
             <button class="btn btn-primary btn-sm" onclick="calculerValidation()" style="white-space:nowrap;display:block;">✅ Actualiser</button>
           </div>
         </div>
+        <div id="va-habitudes"></div>
         <div id="va-wrap" style="margin-top:18px;"></div>
       </div>
 
@@ -1371,6 +1372,17 @@ body.ui-pro {
               <input type="number" id="pa-majoration-ferie" min="0" step="5" placeholder="ex: 25">
             </div>
             <button class="btn btn-primary btn-sm" onclick="saveParamMajorationFerie()">💾 Enregistrer</button>
+          </div>
+          <div class="task-card" style="cursor:default;max-width:640px;margin-bottom:16px;">
+            <div class="section-label" style="margin-top:0;">Férié — décompte des heures supplémentaires</div>
+            <div class="hint" style="margin-bottom:10px;">Convention des commerces de gros : fériés chômés payés ; travail férié majoré (+10 % habituel, +100 % ou repos compensateur exceptionnel). Le choix « habituel / exceptionnel » se valide cas par cas dans la page Validation.</div>
+            <div class="form-group" style="max-width:420px;"><label>Le férié chômé compte vers les heures supplémentaires</label>
+              <select id="pa-ferie-compte-hs"><option value="oui">Oui (lecture administration — comportement historique)</option><option value="non">Non (jurisprudence : seules les heures travaillées comptent)</option></select></div>
+            <div class="form-group" style="max-width:420px;"><label>Férié travaillé : réduire le férié au complément de la journée</label>
+              <select id="pa-ferie-reduit"><option value="non">Non — férié entier + heures travaillées</option><option value="oui">Oui — férié = durée du férié − heures travaillées</option></select></div>
+            <div class="form-group" style="max-width:220px;"><label>Majoration (%) — travail férié habituel</label>
+              <input type="number" id="pa-majoration-ferie-habituel" min="0" step="5" placeholder="10"></div>
+            <button class="btn btn-primary btn-sm" onclick="saveParamsFerieHS()">💾 Enregistrer</button>
           </div>
           <div class="task-card" style="cursor:default;max-width:640px;">
             <div class="section-label" style="margin-top:0;">Vacances scolaires</div>
@@ -2471,7 +2483,7 @@ body.ui-pro {
 const DB_KEY = 'planningnova_data';
 // Version de l'appli — format AAAA-MM-JJ-NN, à incrémenter à chaque nouveau déploiement sur
 // GitHub Pages. Sert uniquement à détecter/annoncer les mises à jour, aucun impact sur les données.
-const APP_VERSION = '2.23.4';
+const APP_VERSION = '2.24.0';
 // Panier mensualisé (règle 4) : un taux HEBDOMADAIRE (5/semaine) lissé sur l'année puis divisé par
 // 12 — jamais "5 × nombre de semaines calendaires du mois affiché" (qui varie entre 4 et 5 selon
 // les mois et fausserait le total). 5 × 52 semaines ÷ 12 mois ≈ 21,67/mois, arrondi à 2 décimales.
@@ -2502,6 +2514,10 @@ function compareVersions(a, b) {
 // Historique des mises à jour — mis à jour à chaque nouvelle version livrée, un item par version
 // (la plus récente en premier). Affiché dans Paramètres > Nouveautés.
 const CHANGELOG = [
+  { v: '2.24.0', items: [
+    'Validation — nouveau bloc « Habitudes à confirmer » : pour une absence posée sur un jour probablement de repos (historique des 6 dernières semaines) et pour chaque férié travaillé, l\'appli suggère « repos habituel / jour normal » ou « travail habituel (+10 %) / exceptionnel (+100 %) » ; rien n\'est appliqué sans ta validation. La Clôture Paie est bloquée tant qu\'un cas reste en attente.',
+    'Paramètres > Congés — nouveaux réglages : « Le férié chômé compte vers les HS (oui/non) », « Férié travaillé : réduire le férié au complément de la journée (oui/non) », majoration du travail férié habituel (10 % par défaut). Valeurs par défaut = comportement précédent.'
+  ] },
   { v: '2.23.4', items: [
     'Récap paie / Clôture — « Durée brute » et « Pause » : un écart de plus de 4h entre deux services d\'une même date (matin puis soir) n\'est plus compté comme une pause (ex : 24h00 brut / −16h30 de pause pour 7h30 net). Le net et les heures supplémentaires ne changent pas.'
   ] },
@@ -4157,7 +4173,11 @@ function getObjectifJourMin(emp, dayIndex) {
 // - champ vide : 5 jours par défaut.
 function getCreditCongeJourMin(emp, d) {
   if (!emp) return 0;
-  if (estJourReposHabituel(emp.id, d.getDay())) return 0;
+  // v2.24.0 : décision validée par l'admin (page Validation > Habitudes) prioritaire sur la case
+  // « jours de repos » de la fiche employé.
+  const decRepos = getHabitudeDecision('repos', emp.id, dateKey(d));
+  if (decRepos === 'repos') return 0;
+  if (decRepos !== 'normal' && estJourReposHabituel(emp.id, d.getDay())) return 0;
   let n = parseInt(emp.joursTravailles);
   if (!(n >= 1 && n <= 7)) n = 5; // défaut : 5 jours travaillés par semaine
   return Math.round(getContratMinPourDate(emp, dateKey(getMonday(d))) / n);
@@ -7598,6 +7618,147 @@ function getReposJours(empId) {
   if (Array.isArray(emp.reposJours)) return emp.reposJours;
   return [emp.reposHebdo ?? 0];
 }
+
+// ===================================================
+// v2.24.0 — HABITUDES (repos habituel / travail habituel du férié), déduites de l'historique
+// des 6 dernières semaines et VALIDÉES par l'admin (page Validation). Rien n'est appliqué
+// automatiquement : une décision n'existe que si l'admin l'a prise.
+// ===================================================
+const HABITUDE_SEMAINES = 6;
+function ferieCompteHS() { return db.params.ferieCompteHS !== false; }
+function ferieReduitComplement() { return db.params.ferieReduitComplement === true; }
+// Crédit « férié » ajouté au contrat de la semaine quand du travail est fait le même jour.
+function creditFerieAvecTravailMin(congeFerieMin, pointeMin) {
+  if (!(congeFerieMin > 0)) return 0;
+  if (!ferieCompteHS()) return 0;
+  return ferieReduitComplement() ? Math.max(0, congeFerieMin - (pointeMin || 0)) : congeFerieMin;
+}
+function creditFerieSeulMin(min) { return ferieCompteHS() ? min : 0; }
+function getHabitudeDecision(type, empId, dk) {
+  return db.params.habitudesValidees?.[type + '|' + empId + '|' + dk] || null;
+}
+function setHabitudeDecision(type, empId, dk, val) {
+  if (!db.params.habitudesValidees) db.params.habitudesValidees = {};
+  if (val) db.params.habitudesValidees[type + '|' + empId + '|' + dk] = val;
+  else delete db.params.habitudesValidees[type + '|' + empId + '|' + dk];
+}
+// Historique : sur les N semaines précédant dk, combien de fois le même jour de semaine a été
+// travaillé ? Une semaine compte seulement si l'employé y a au moins une tâche de travail
+// (sinon : avant son arrivée / semaine entièrement en congé) et si ce jour-là n'est pas un congé.
+function historiqueJourSemaine(empId, dk, nbSemaines) {
+  const d = isoToDate(dk);
+  let valides = 0, travailles = 0;
+  for (let k = 1; k <= (nbSemaines || HABITUDE_SEMAINES); k++) {
+    const dd = addDays(d, -7 * k);
+    const lundi = getMonday(dd);
+    let semaineActive = false;
+    for (let i = 0; i < 7; i++) if (employeATacheTravail(empId, dateKey(addDays(lundi, i)))) { semaineActive = true; break; }
+    if (!semaineActive) continue;
+    const dkk = dateKey(dd);
+    const insts = db.planning[empId]?.[dkk] || [];
+    if (insts.some(i => db.tasks.find(t => t.id === i.taskId)?.conge)) continue;
+    valides++;
+    if (employeATacheTravail(empId, dkk)) travailles++;
+  }
+  return { valides, travailles };
+}
+// Suggestion : 'repos' (travaillé < 1 fois sur 4), 'travail' (au moins 1 fois sur 2), sinon null.
+function deduireHabitude(empId, dk) {
+  const h = historiqueJourSemaine(empId, dk);
+  if (h.valides < 4) return { suggestion: null, ...h };
+  const r = h.travailles / h.valides;
+  return { suggestion: r < 0.25 ? 'repos' : (r >= 0.5 ? 'travail' : null), ...h };
+}
+function pctMajorationFerieEmp(empId, dk) {
+  if (dk.slice(5) === '05-01') return 100;
+  const dec = getHabitudeDecision('ferie', empId, dk);
+  const autre = db.params.majorationFerieAutrePct;
+  if (dec === 'habituel') return db.params.majorationFerieHabituelPct ?? 10;
+  if (dec === 'exceptionnel') return autre ? autre : 100;
+  return autre || 0;
+}
+// Cas à confirmer entre deux dates (inclus) : { type, empId, dk, ... }
+function listerHabitudesAConfirmer(dkDebut, dkFin, inclureValides) {
+  const out = [];
+  const emps = getEmployesTries();
+  const feries = {};
+  [parseInt(dkDebut.slice(0, 4)), parseInt(dkFin.slice(0, 4))].forEach(y => Object.assign(feries, getJoursFeries(y)));
+  for (let d = isoToDate(dkDebut); dateKey(d) <= dkFin; d = addDays(d, 1)) {
+    const dk = dateKey(d), dow = d.getDay();
+    emps.forEach(emp => {
+      const insts = db.planning[emp.id]?.[dk] || [];
+      // 1) Absence (non férié) posée un jour qui est — ou n'est pas — un repos habituel
+      const conges = insts.filter(i => { const t = db.tasks.find(x => x.id === i.taskId); return t?.conge && !t.ferie; });
+      if (conges.length) {
+        const dec = getHabitudeDecision('repos', emp.id, dk);
+        if (!dec || inclureValides) {
+          const ded = deduireHabitude(emp.id, dk);
+          const statique = estJourReposHabituel(emp.id, dow);
+          const propose = ded.suggestion === 'repos' && !statique ? 'repos' : (ded.suggestion === 'travail' && statique ? 'normal' : null);
+          if (propose || dec) out.push({ type: 'repos', empId: emp.id, dk, ...ded, propose, decision: dec, statique,
+            taskNom: db.tasks.find(t => t.id === conges[0].taskId)?.nom || 'Congé' });
+        }
+      }
+      // 2) Férié (hors 1er mai) travaillé
+      if (feries[dk] && dk.slice(5) !== '05-01' && employeATacheTravail(emp.id, dk)) {
+        const dec = getHabitudeDecision('ferie', emp.id, dk);
+        if (!dec || inclureValides) {
+          const ded = deduireHabitude(emp.id, dk);
+          out.push({ type: 'ferie', empId: emp.id, dk, ...ded, propose: ded.suggestion === 'travail' ? 'habituel' : (ded.suggestion ? 'exceptionnel' : null), decision: dec, ferieNom: feries[dk] });
+        }
+      }
+    });
+  }
+  return out;
+}
+function habitudesEnAttente(dkDebut, dkFin) {
+  return listerHabitudesAConfirmer(dkDebut, dkFin, false).filter(c => !c.decision && (c.type === 'ferie' || c.propose));
+}
+function rendreHabitudesValidation() {
+  const box = document.getElementById('va-habitudes');
+  if (!box) return;
+  const auj = new Date(); auj.setHours(0, 0, 0, 0);
+  const debut = dateKey(addDays(auj, -45)), fin = dateKey(addDays(auj, 14));
+  const cas = listerHabitudesAConfirmer(debut, fin, true).filter(c => c.type === 'ferie' || c.propose || c.decision);
+  if (!cas.length) { box.innerHTML = ''; return; }
+  cas.sort((a, b) => a.dk.localeCompare(b.dk));
+  const nomEmp = id => { const e = getEmpById(id); return e ? `${e.prenom || ''} ${e.nom || ''}`.trim() : id; };
+  const ligne = c => {
+    const d = isoToDate(c.dk);
+    const dateTxt = formatJourLongFR(d);
+    const histo = c.valides >= 1 ? `jour travaillé ${c.travailles} fois sur ${c.valides} des ${HABITUDE_SEMAINES} dernières semaines` : 'historique insuffisant';
+    const [b1, b2, l1, l2, v1, v2, titre] = c.type === 'repos'
+      ? ['repos', 'normal', 'Repos habituel (aucun crédit)', 'Jour normal (crédit CP)', 'repos', 'normal', `${c.taskNom} — ${dateTxt}`]
+      : ['habituel', 'exceptionnel', `Habituel (+${db.params.majorationFerieHabituelPct ?? 10} %)`, `Exceptionnel (+${db.params.majorationFerieAutrePct || 100} %)`, 'habituel', 'exceptionnel', `${c.ferieNom} travaillé — ${dateTxt}`];
+    const btn = (val, label) => `<button class="btn btn-sm ${c.decision === val ? 'btn-primary' : 'btn-secondary'}" onclick="validerHabitude('${c.type}','${c.empId}','${c.dk}','${val}')">${label}</button>`;
+    const sugg = c.propose ? ` — <b>suggestion : ${c.propose === 'repos' ? 'repos habituel' : c.propose === 'normal' ? 'jour normal' : c.propose === 'habituel' ? 'travail habituel' : 'exceptionnel'}</b>` : '';
+    return `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:8px 0;border-top:1px solid var(--border);">
+      <div style="flex:1;min-width:260px;"><b>${nomEmp(c.empId)}</b> · ${titre}<div class="hint" style="margin:2px 0 0;">${histo}${sugg}${c.decision ? ' · ✅ validé' : ''}</div></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">${btn(v1, l1)}${btn(v2, l2)}${c.decision ? `<button class="btn btn-sm btn-secondary" onclick="validerHabitude('${c.type}','${c.empId}','${c.dk}',null)" title="Annuler la décision">↩︎</button>` : ''}</div>
+    </div>`;
+  };
+  const nbAttente = cas.filter(c => !c.decision).length;
+  box.innerHTML = `<div class="task-card" style="cursor:default;margin-top:18px;">
+    <div class="section-label" style="margin-top:0;">🧭 Habitudes à confirmer ${nbAttente ? `<span class="flag-badge" style="color:var(--warning);">${nbAttente} en attente</span>` : '<span class="flag-badge">tout validé</span>'}</div>
+    <div class="hint" style="margin-bottom:6px;">Déduit de l'historique des ${HABITUDE_SEMAINES} dernières semaines. Rien n'est appliqué sans ta décision ; la clôture de paie est bloquée tant qu'un cas reste en attente.</div>
+    ${cas.map(ligne).join('')}
+  </div>`;
+}
+function validerHabitude(type, empId, dk, val) {
+  setHabitudeDecision(type, empId, dk, val);
+  saveDB();
+  rendreHabitudesValidation();
+  notify(val ? 'Décision enregistrée' : 'Décision annulée');
+}
+function saveParamsFerieHS() {
+  db.params.ferieCompteHS = document.getElementById('pa-ferie-compte-hs').value === 'oui';
+  db.params.ferieReduitComplement = document.getElementById('pa-ferie-reduit').value === 'oui';
+  const h = document.getElementById('pa-majoration-ferie-habituel').value;
+  db.params.majorationFerieHabituelPct = h === '' ? 10 : Math.max(0, parseFloat(h) || 0);
+  saveDB();
+  notify('Réglages férié enregistrés');
+}
+
 function estJourReposHabituel(empId, dow) { return getReposJours(empId).includes(dow); }
 function setReposJoursForm(arr) {
   const set = new Set((arr || []).map(Number));
@@ -9754,7 +9915,7 @@ function calculerHeuresSupSemaineReelle(empId, weekMondayStr, pointagesParAnnee,
         weekReductionContrat += creditMin;
       }
     } else {
-      weekPtContrat += reel.pointeMin + (reel.pointeMin > 0 ? calculerFerieMinJour(empId, dateKey(d)) : 0);
+      weekPtContrat += reel.pointeMin + (reel.pointeMin > 0 ? creditFerieAvecTravailMin(calculerFerieMinJour(empId, dateKey(d)), reel.pointeMin) : 0);
     }
   }
   const contratMin = Math.max(0, getContratMinPourDate(emp, weekMondayStr) - weekReductionContrat);
@@ -10050,6 +10211,20 @@ function rendreApercuCloturePaie() {
     }
   });
 
+  // v2.24.0 : habitudes (repos / travail férié) non validées sur le mois → blocage
+  const enAttenteHab = habitudesEnAttente(dateKey(new Date(an, m - 1, 1)), dateKey(dernierJourMois));
+  if (!manquants.length && enAttenteHab.length) {
+    const nomE = id => { const e = getEmpById(id); return e ? `${e.prenom || ''} ${e.nom || ''}`.trim() : id; };
+    wrap.innerHTML = `
+      <div class="hint" style="color:var(--danger);margin-bottom:10px;">⚠️ ${enAttenteHab.length} habitude${enAttenteHab.length > 1 ? 's' : ''} à confirmer avant la clôture (menu <b>Validation</b> › « Habitudes à confirmer ») :</div>
+      <ul style="margin:0 0 4px 18px;">${enAttenteHab.map(c => `<li>${nomE(c.empId)} — ${formatDateFR(isoToDate(c.dk))} — ${c.type === 'repos' ? 'absence sur un jour de repos probable' : (c.ferieNom + ' travaillé')}</li>`).join('')}</ul>`;
+    window._cpApercu = null;
+    document.getElementById('cp-resume').innerHTML = '';
+    document.getElementById('cp-btn-cloturer').disabled = true;
+    document.getElementById('cp-btn-simu-xlsx').disabled = true;
+    return;
+  }
+
   if (manquants.length) {
     wrap.innerHTML = `
       <div class="hint" style="color:var(--danger);margin-bottom:10px;">⚠️ ${manquants.length > 1 ? 'Ces semaines bloquent' : 'Cette semaine bloque'} la clôture :</div>
@@ -10290,7 +10465,7 @@ function construireLigneCloture(empId, dk, statutCloture, valeurs, pointagesParA
   const pointeMinAffiche = statutCloture === 'Anticipé' ? valeurs.planMin : valeurs.pointeMin;
   const estPremierMai = dk.slice(5) === '05-01';
   const ferieTravaille = !!info.nomFerie && pointeMinAffiche > 0; // v2.23.0 : majoré même si un Férié chômé est aussi posé ce jour-là
-  const pctMajoration = ferieTravaille ? (estPremierMai ? 100 : (db.params.majorationFerieAutrePct || 0)) : 0;
+  const pctMajoration = ferieTravaille ? pctMajorationFerieEmp(empId, dk) : 0;
   const heuresMajorees = pctMajoration > 0 ? Math.round(pointeMinAffiche * pctMajoration / 100) : 0;
   // Paniers/découchage : toujours calculés via les 4 règles combinées (voir
   // calculerPaniersJourNuit), jamais via un simple flag de tâche — un jour anticipé utilise le
@@ -10325,7 +10500,7 @@ function construireLigneCloture(empId, dk, statutCloture, valeurs, pointagesParA
     nuitMin: valeurs.nuitMin, nuitPenibleMin: valeurs.nuitPenibleMin ?? 0, nuitPenible: (valeurs.nuitPenibleMin ?? 0) >= PENIBILITE_SEUIL_NUIT_MIN ? 1 : 0, panierJour: paniers.panierJour, panierNuit: paniers.panierNuit, panierNuitBordure, primesJour: valeurs.primesJour, decouchageJour: paniers.decouchage,
     congeLabel: info.congeLabel, congeTaskId: info.congeTaskId, congeFerieMin: info.congeFerieMin, nomFerie: info.nomFerie,
     ferieTravaille, pctMajoration, heuresMajorees, statutCloture,
-    ferieCreditTravailleMin: (info.congeFerieMin > 0 && pointeMinAffiche > 0) ? info.congeFerieMin : 0,
+    ferieCreditTravailleMin: (info.congeFerieMin > 0 && pointeMinAffiche > 0) ? creditFerieAvecTravailMin(info.congeFerieMin, pointeMinAffiche) : 0,
     embInfo: embDeb?.embInfo || null, debInfo: embDeb?.debInfo || null, ecartEmb: embDeb?.ecartEmb ?? null, ecartDeb: embDeb?.ecartDeb ?? null,
     pauseJourMin: embDeb?.pauseJourMin ?? null,
   };
@@ -10418,7 +10593,7 @@ async function construireDonneesCloturePaie(mois, dateClotureKey, emps, joursAnt
           // ni au crédit ni au réel, conformément à la distinction demandée.
           if (ligneRetour.nomFerie || congeCompteVersHS(ligneRetour.congeTaskId)) {
             weekAUnJourAbsence = true;
-            const creditMin = ligneRetour.congeFerieMin > 0 ? ligneRetour.congeFerieMin : getCreditCongeJourMin(emp, dRetour);
+            const creditMin = ligneRetour.congeFerieMin > 0 ? creditFerieSeulMin(ligneRetour.congeFerieMin) : getCreditCongeJourMin(emp, dRetour);
             weekPtContrat += creditMin;
             if (!ligneRetour.nomFerie && !(ligneRetour.congeFerieMin > 0)) weekCreditCP += creditMin;
           } else {
@@ -10517,7 +10692,7 @@ async function construireDonneesCloturePaie(mois, dateClotureKey, emps, joursAnt
       empFerieChomeMin += ferieChomeJour;
 
       if (ligne.pointeMin === 0 && (ligne.nomFerie || ligne.congeLabel)) {
-        const creditMin = ligne.congeFerieMin > 0 ? ligne.congeFerieMin : getCreditCongeJourMin(emp, d);
+        const creditMin = ligne.congeFerieMin > 0 ? creditFerieSeulMin(ligne.congeFerieMin) : getCreditCongeJourMin(emp, d);
         const labelType = ligne.nomFerie || ligne.congeLabel;
         // Un férié compte toujours ; un congé ne compte que si son type le permet (voir
         // congeCompteVersHS) — sinon (ex: arrêt maladie) le jour ne contribue à rien du tout, ni
@@ -12236,7 +12411,7 @@ function renderRecapPaieEnrichi(emps, jours, pointagesParAnnee, afficherTous, de
       if (pointeMin === 0 && (!!getJoursFeries(d.getFullYear())[dk] || congeInsts.length > 0)) {
         const estFerieJour = !!getJoursFeries(d.getFullYear())[dk];
         const ferieMinJour = calculerFerieMinJour(emp.id, dk);
-        const creditMinJour = ferieMinJour > 0 ? ferieMinJour : getCreditCongeJourMin(emp, d);
+        const creditMinJour = ferieMinJour > 0 ? creditFerieSeulMin(ferieMinJour) : getCreditCongeJourMin(emp, d);
         const labelType = estFerieJour ? getJoursFeries(d.getFullYear())[dk] : (db.tasks.find(t => t.id === congeInsts[0]?.taskId)?.nom || 'Congé');
         // Un férié compte toujours ; un congé ne compte que si son type le permet (voir
         // congeCompteVersHS) — sinon (ex: arrêt maladie) le jour ne contribue à rien du tout, ni
@@ -12256,9 +12431,10 @@ function renderRecapPaieEnrichi(emps, jours, pointagesParAnnee, afficherTous, de
         // v2.23.0 — Férié chômé + travail le même jour : les heures du Férié restent dues et
         // créditent le contrat de la semaine (sans jamais compter comme du « pointé »).
         if (congeFerieMin > 0) {
-          weekPtContrat += congeFerieMin;
+          const creditF = creditFerieAvecTravailMin(congeFerieMin, pointeMin);
+          weekPtContrat += creditF;
           const labelF = getJoursFeries(d.getFullYear())[dk] || 'Férié';
-          empAbsenceCompteParType[labelF] = (empAbsenceCompteParType[labelF] || 0) + congeFerieMin;
+          if (creditF > 0) empAbsenceCompteParType[labelF] = (empAbsenceCompteParType[labelF] || 0) + creditF;
         }
       }
       empPlannifie += planMin; empPointe += pointeMin; empNuit += nuitMin; empNuitsPen += nuitPenibleJour;
@@ -12276,7 +12452,7 @@ function renderRecapPaieEnrichi(emps, jours, pointagesParAnnee, afficherTous, de
       const nomFerie = getJoursFeries(d.getFullYear())[dk] || null;
       const ferieTravaille = !!nomFerie && pointeMin > 0;
       const estPremierMai = dk.slice(5) === '05-01';
-      const pctMajoration = ferieTravaille ? (estPremierMai ? 100 : (db.params.majorationFerieAutrePct || 0)) : 0;
+      const pctMajoration = ferieTravaille ? pctMajorationFerieEmp(emp.id, dk) : 0;
       const heuresMajorees = pctMajoration > 0 ? Math.round(pointeMin * pctMajoration / 100) : 0;
       if (ferieTravaille) { empFerieTravailleJours++; empHeuresMajorees += heuresMajorees; }
 
@@ -13161,6 +13337,9 @@ function renderParamConges() {
     return `<div class="flag-badge" style="font-size:11px;">${d.getDate()}/${d.getMonth()+1} — ${nom}</div>`;
   }).join('');
   document.getElementById('pa-majoration-ferie').value = db.params.majorationFerieAutrePct ?? '';
+  document.getElementById('pa-ferie-compte-hs').value = ferieCompteHS() ? 'oui' : 'non';
+  document.getElementById('pa-ferie-reduit').value = ferieReduitComplement() ? 'oui' : 'non';
+  document.getElementById('pa-majoration-ferie-habituel').value = db.params.majorationFerieHabituelPct ?? 10;
   renderVacancesZones();
 }
 
@@ -14449,6 +14628,7 @@ function calculerValidation() {
     renderValidationList(anomalies);
     updateValidationBadgeFromList(anomalies.length + (anomalies.orphelins || []).length);
   });
+  rendreHabitudesValidation();
 }
 
 function formatJourLongFR(d) {
