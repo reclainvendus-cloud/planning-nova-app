@@ -639,6 +639,40 @@ body.ui-pro {
 .ui-pro-grid .pg-group-header { background: #0f1218; color: #3ddbb0; letter-spacing: 1px; }
 .ui-pro-grid .pg-week-cell { background: #151922; border-radius: 10px; }
 .ui-pro-grid .gr-section-title { letter-spacing: .8px; color: var(--text-muted); }
+
+/* ===== Compétences (v2.25.0) ===== */
+.comp-toolbar { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-bottom:16px; }
+.comp-toolbar select { width:auto; min-width:190px; }
+.comp-toolbar select, .comp-search { background:var(--surface2); color:var(--text); border:1px solid var(--border); border-radius:var(--radius-sm); padding:8px 10px; font-size:13px; font-family:inherit; }
+.comp-search { flex:1 1 240px; width:auto; min-width:220px; max-width:380px; }
+.comp-seg { display:inline-flex; background:var(--surface2); border:1px solid var(--border); border-radius:var(--radius-sm); padding:3px; gap:2px; }
+.comp-seg button { background:transparent; border:0; color:var(--text-muted); padding:6px 14px; border-radius:6px; font-size:13px; font-weight:600; cursor:pointer; font-family:inherit; }
+.comp-seg button.on { background:var(--accent2); color:#06140f; }
+.comp-resume { font-size:12px; color:var(--text-muted); margin-left:auto; }
+.comp-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(340px,1fr)); gap:14px; align-items:start; }
+.comp-card { background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:14px 14px 12px; }
+.comp-card-head { display:flex; align-items:center; gap:10px; }
+.comp-dot { width:12px; height:12px; border-radius:50%; flex:none; }
+.comp-title { font-weight:700; font-size:14px; line-height:1.25; flex:1; min-width:0; overflow-wrap:anywhere; }
+.comp-count { font-family:var(--mono); font-size:12px; color:var(--text-muted); white-space:nowrap; }
+.comp-bar { height:4px; background:var(--surface3); border-radius:4px; margin:10px 0 4px; overflow:hidden; }
+.comp-bar > i { display:block; height:100%; border-radius:4px; transition:width .2s; }
+.comp-actions { display:flex; gap:6px; }
+.comp-link { background:none; border:0; color:var(--text-muted); font-size:11px; cursor:pointer; padding:2px 4px; border-radius:4px; font-family:inherit; }
+.comp-link:hover { color:var(--accent2); background:var(--surface2); }
+.comp-team { display:flex; align-items:center; gap:6px; margin:12px 0 6px; font-size:10.5px; font-weight:700; letter-spacing:.6px; text-transform:uppercase; color:var(--text-dim); }
+.comp-team .comp-actions { margin-left:auto; }
+.comp-team-sep { grid-column:1/-1; display:flex; align-items:center; gap:8px; font-size:11px; font-weight:700; letter-spacing:.6px; text-transform:uppercase; color:var(--text-muted); margin-top:6px; }
+.comp-team-sep::after { content:''; flex:1; height:1px; background:var(--border); }
+.comp-chips { display:flex; flex-wrap:wrap; gap:6px; }
+.comp-chip { display:inline-flex; align-items:center; gap:6px; background:transparent; color:var(--text-muted); border:1px solid var(--border); border-radius:999px; padding:4px 11px 4px 9px; font-size:12px; cursor:pointer; font-family:inherit; line-height:1.3; transition:background .12s,border-color .12s,color .12s; }
+.comp-chip:hover { border-color:var(--accent2); color:var(--text); }
+.comp-chip:focus-visible { outline:2px solid var(--accent2); outline-offset:2px; }
+.comp-chip .ck { width:14px; height:14px; border-radius:50%; border:1.5px solid var(--text-dim); display:inline-flex; align-items:center; justify-content:center; font-size:9px; flex:none; color:transparent; }
+.comp-chip.on { background:rgba(0,229,180,.13); border-color:var(--accent2); color:var(--text); font-weight:600; }
+.comp-chip.on .ck { background:var(--accent2); border-color:var(--accent2); color:#06140f; }
+.comp-chip .tdot { width:8px; height:8px; border-radius:50%; flex:none; }
+.comp-vide { text-align:center; color:var(--text-muted); padding:40px 10px; }
 </style>
 </head>
 <body>
@@ -1074,9 +1108,14 @@ body.ui-pro {
       <!-- ===== VUE COMPÉTENCES ===== -->
       <div class="view" id="view-competences">
         <div class="hint" style="margin-bottom:14px;">Coche les tâches que chaque employé maîtrise — ça t'aide à voir d'un coup d'œil qui peut faire quoi, et priorise ces tâches en haut de la palette de glisser-déposer quand tu construis le planning (les autres tâches restent sélectionnables si besoin).</div>
-        <div class="form-group" style="max-width:260px;margin-bottom:14px;">
-          <label>Équipe</label>
-          <select id="competences-equipe-filter" onchange="renderCompetences()"><option value="">Toutes les équipes</option></select>
+        <div class="comp-toolbar">
+          <div class="comp-seg" role="tablist" aria-label="Mode d'affichage">
+            <button type="button" id="comp-seg-tache" role="tab" onclick="setCompetenceVue('tache')">🎯 Par tâche</button>
+            <button type="button" id="comp-seg-employe" role="tab" onclick="setCompetenceVue('employe')">👤 Par employé</button>
+          </div>
+          <select id="competences-equipe-filter" onchange="renderCompetences()" aria-label="Équipe"><option value="">Toutes les équipes</option></select>
+          <input type="search" id="competences-recherche" class="comp-search" placeholder="🔍 Rechercher une tâche ou un employé…" oninput="renderCompetences()">
+          <span id="comp-resume" class="comp-resume"></span>
         </div>
         <div id="competences-wrap"></div>
       </div>
@@ -2483,7 +2522,7 @@ body.ui-pro {
 const DB_KEY = 'planningnova_data';
 // Version de l'appli — format AAAA-MM-JJ-NN, à incrémenter à chaque nouveau déploiement sur
 // GitHub Pages. Sert uniquement à détecter/annoncer les mises à jour, aucun impact sur les données.
-const APP_VERSION = '2.24.1';
+const APP_VERSION = '2.25.0';
 // Panier mensualisé (règle 4) : un taux HEBDOMADAIRE (5/semaine) lissé sur l'année puis divisé par
 // 12 — jamais "5 × nombre de semaines calendaires du mois affiché" (qui varie entre 4 et 5 selon
 // les mois et fausserait le total). 5 × 52 semaines ÷ 12 mois ≈ 21,67/mois, arrondi à 2 décimales.
@@ -2514,6 +2553,9 @@ function compareVersions(a, b) {
 // Historique des mises à jour — mis à jour à chaque nouvelle version livrée, un item par version
 // (la plus récente en premier). Affiché dans Paramètres > Nouveautés.
 const CHANGELOG = [
+  { v: '2.25.0', items: [
+    'Compétences — nouvel affichage : vue « Par tâche » (une carte par tâche, employés en pastilles cliquables groupés par équipe, compteur et barre de progression, boutons Tous / Aucun par équipe) et vue « Par employé » (une carte par personne). Recherche instantanée, filtre par équipe, plus de noms écrits à la verticale.'
+  ] },
   { v: '2.24.1', items: [
     'Validation > Habitudes : un cas validé quitte la liste (replié dans « décisions validées »). Valider « Repos habituel » propose de cocher le jour dans la fiche de l\'employé.'
   ] },
@@ -16266,66 +16308,138 @@ function goDistribToday() { distribWeekMonday = getMonday(new Date()); renderDis
 // ===================================================
 // COMPÉTENCES — matrice employés × tâches, sert aussi à prioriser la palette de glisser-déposer
 // ===================================================
+window._compVue = window._compVue || 'tache';
+function setCompetenceVue(v) { window._compVue = v; renderCompetences(); }
+function compNorm(x) { return String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim(); }
+
 function renderCompetences() {
   const wrap = document.getElementById('competences-wrap');
+  const vue = window._compVue === 'employe' ? 'employe' : 'tache';
+  document.getElementById('comp-seg-tache').classList.toggle('on', vue === 'tache');
+  document.getElementById('comp-seg-employe').classList.toggle('on', vue === 'employe');
   const tachesTravail = db.tasks.filter(t => !t.conge).sort((a, b) => a.nom.localeCompare(b.nom, 'fr'));
   if (!tachesTravail.length) {
     wrap.innerHTML = '<div class="empty-state"><div class="ico">🎯</div><p>Crée d\'abord des tâches dans la Bibliothèque de tâches.</p></div>';
     return;
   }
 
-  // Détecte les tâches au nom identique (deux entrées distinctes dans la Bibliothèque) — signalé
-  // à titre informatif seulement, jamais fusionné/supprimé automatiquement.
+  // Noms de tâche en double (information seulement, jamais fusionnés automatiquement).
   const comptageNoms = {};
   tachesTravail.forEach(t => { comptageNoms[t.nom] = (comptageNoms[t.nom] || 0) + 1; });
   const nomsEnDouble = Object.keys(comptageNoms).filter(nom => comptageNoms[nom] > 1);
   const alerteDoublons = nomsEnDouble.length
-    ? `<div class="hint" style="color:var(--warning);margin-bottom:10px;">⚠️ ${nomsEnDouble.length} nom(s) de tâche en double dans la Bibliothèque de tâches : ${nomsEnDouble.join(', ')} — vérifie s'il s'agit bien de tâches distinctes.</div>`
+    ? `<div class="hint" style="color:var(--warning);margin-bottom:10px;">⚠️ ${nomsEnDouble.length} nom(s) de tâche en double dans la Bibliothèque de tâches : ${nomsEnDouble.map(escHtml).join(', ')} — vérifie s'il s'agit bien de deux tâches distinctes.</div>`
     : '';
 
   const filterSel = document.getElementById('competences-equipe-filter');
   const curFilter = filterSel.value;
   const equipesTriees = [...db.equipes].sort((a, b) => (a.ordre || 0) - (b.ordre || 0));
   filterSel.innerHTML = '<option value="">Toutes les équipes</option>' +
-    equipesTriees.map(eq => `<option value="${eq.id}">${eq.nom}</option>`).join('') +
+    equipesTriees.map(eq => `<option value="${eq.id}">${escHtml(eq.nom)}</option>`).join('') +
     '<option value="__sans__">Sans équipe</option>';
   filterSel.value = curFilter;
 
-  const headCols = tachesTravail.map(t => `<th style="text-align:center;padding:8px 6px;writing-mode:vertical-rl;text-orientation:mixed;font-weight:600;font-size:11px;min-width:32px;">
-    <span class="dot" style="background:${t.color};display:inline-block;margin-bottom:4px;"></span>${t.nom}
-  </th>`).join('');
-
   let groupes = getEmployesGroupesParEquipe(true);
-  if (curFilter === '__sans__') {
-    groupes = groupes.filter(g => !g.equipe);
-  } else if (curFilter) {
-    groupes = groupes.filter(g => g.equipe?.id === curFilter);
-  }
-
+  if (curFilter === '__sans__') groupes = groupes.filter(g => !g.equipe);
+  else if (curFilter) groupes = groupes.filter(g => g.equipe?.id === curFilter);
+  groupes = groupes.filter(g => g.employes.length);
   if (!groupes.length) {
     wrap.innerHTML = '<div class="empty-state"><div class="ico">🎯</div><p>Aucun employé pour cette équipe.</p></div>';
     return;
   }
+  window._compGroupes = groupes; window._compTaches = tachesTravail;
+  const tousEmps = groupes.flatMap(g => g.employes);
+  const q = compNorm(document.getElementById('competences-recherche')?.value);
+  const nomEmp = e => `${e.prenom} ${e.nom}`;
+  const empMatch = e => !q || compNorm(nomEmp(e)).includes(q);
+  const taskMatch = t => !q || compNorm(t.nom).includes(q);
+  const aCompetence = (e, t) => (e.competences || []).includes(t.id);
+  const chipEmp = (e, t) => { const on = aCompetence(e, t);
+    return `<button type="button" class="comp-chip${on ? ' on' : ''}" aria-pressed="${on}" data-e="${e.id}" data-t="${t.id}" onclick="clickCompetence(this)" title="${escHtml(nomEmp(e))} — ${escHtml(t.nom)}"><span class="ck">✓</span>${escHtml(nomEmp(e))}</button>`; };
+  const chipTask = (e, t) => { const on = aCompetence(e, t);
+    return `<button type="button" class="comp-chip${on ? ' on' : ''}" aria-pressed="${on}" data-e="${e.id}" data-t="${t.id}" onclick="clickCompetence(this)" title="${escHtml(nomEmp(e))} — ${escHtml(t.nom)}"><span class="ck">✓</span><span class="tdot" style="background:${t.color || '#888'}"></span>${escHtml(t.nom)}</button>`; };
+  const teamHead = (g, actionsHtml) => `<div class="comp-team"><span class="comp-dot" style="background:${g.equipe?.color || '#888'};width:8px;height:8px;"></span>${escHtml(g.equipe?.nom || 'Sans équipe')}${actionsHtml || ''}</div>`;
 
-  const rows = groupes.map(g => {
-    if (!g.employes.length) return '';
-    const entete = `<tr><td colspan="${tachesTravail.length + 1}" style="padding:8px 10px 4px;font-size:11px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:var(--text-dim);background:var(--surface2);">
-      <span class="dot" style="background:${g.equipe?.color||'#888'};display:inline-block;margin-right:5px;"></span>${g.equipe?.nom || 'Sans équipe'}
-    </td></tr>`;
-    const lignes = g.employes.map(emp => {
-      const comp = new Set(emp.competences || []);
-      const cells = tachesTravail.map(t => `<td style="text-align:center;padding:6px;">
-        <input type="checkbox" ${comp.has(t.id) ? 'checked' : ''} onchange="toggleCompetence('${emp.id}','${t.id}',this.checked)">
-      </td>`).join('');
-      return `<tr style="border-top:1px solid var(--border);"><td style="padding:8px 10px;font-weight:600;white-space:nowrap;">${emp.prenom} ${emp.nom}</td>${cells}</tr>`;
+  let html = '', nbCartes = 0;
+  if (vue === 'tache') {
+    const cartes = tachesTravail.map(t => {
+      const tm = taskMatch(t);
+      const sections = groupes.map(g => {
+        const emps = g.employes.filter(e => tm || empMatch(e));
+        if (!emps.length) return '';
+        const eqKey = g.equipe?.id || '__sans__';
+        return teamHead(g, `<span class="comp-actions"><button type="button" class="comp-link" onclick="compBulkTache('${t.id}','${eqKey}',true)">Tous</button><button type="button" class="comp-link" onclick="compBulkTache('${t.id}','${eqKey}',false)">Aucun</button></span>`)
+          + `<div class="comp-chips">${emps.map(e => chipEmp(e, t)).join('')}</div>`;
+      }).join('');
+      if (!sections) return '';
+      nbCartes++;
+      return `<div class="comp-card">
+        <div class="comp-card-head"><span class="comp-dot" style="background:${t.color || '#888'}"></span><div class="comp-title">${escHtml(t.nom)}</div><span class="comp-count" data-cc-task="${t.id}"></span></div>
+        <div class="comp-bar"><i data-cb-task="${t.id}" style="background:${t.color || 'var(--accent2)'}"></i></div>
+        ${sections}
+      </div>`;
     }).join('');
-    return entete + lignes;
-  }).join('');
+    html = `<div class="comp-grid">${cartes}</div>`;
+  } else {
+    const parGroupe = groupes.map(g => {
+      const cartes = g.employes.map(e => {
+        const em = empMatch(e);
+        const tasks = tachesTravail.filter(t => em || taskMatch(t));
+        if (!tasks.length) return '';
+        nbCartes++;
+        return `<div class="comp-card">
+          <div class="comp-card-head"><span class="comp-dot" style="background:${g.equipe?.color || '#888'}"></span><div class="comp-title">${escHtml(nomEmp(e))}</div><span class="comp-count" data-cc-emp="${e.id}"></span></div>
+          <div class="comp-bar"><i data-cb-emp="${e.id}" style="background:var(--accent2)"></i></div>
+          <div class="comp-actions" style="margin-bottom:8px;"><button type="button" class="comp-link" onclick="compBulkEmploye('${e.id}',true)">Tout cocher</button><button type="button" class="comp-link" onclick="compBulkEmploye('${e.id}',false)">Tout décocher</button></div>
+          <div class="comp-chips">${tasks.map(t => chipTask(e, t)).join('')}</div>
+        </div>`;
+      }).join('');
+      return cartes ? `<div class="comp-team-sep"><span class="comp-dot" style="background:${g.equipe?.color || '#888'};width:9px;height:9px;"></span>${escHtml(g.equipe?.nom || 'Sans équipe')}</div>${cartes}` : '';
+    }).join('');
+    html = `<div class="comp-grid">${parGroupe}</div>`;
+  }
+  wrap.innerHTML = alerteDoublons + (nbCartes ? html : '<div class="comp-vide">🔍 Aucun résultat pour cette recherche.</div>');
+  majCompteursCompetences();
+}
 
-  wrap.innerHTML = alerteDoublons + `<div style="overflow-x:auto;"><table class="pg" style="width:100%;border-collapse:collapse;">
-    <tr style="background:var(--surface2);"><th style="text-align:left;padding:8px 10px;">Employé</th>${headCols}</tr>
-    ${rows}
-  </table></div>`;
+// Met à jour les compteurs « n / total » et les barres sans re-dessiner (garde le défilement).
+function majCompteursCompetences() {
+  const groupes = window._compGroupes || [], taches = window._compTaches || [];
+  const emps = groupes.flatMap(g => g.employes);
+  let totalCoches = 0;
+  document.querySelectorAll('[data-cc-task]').forEach(el => {
+    const id = el.dataset.ccTask, n = emps.filter(e => (e.competences || []).includes(id)).length;
+    el.textContent = `${n} / ${emps.length}`;
+    const bar = document.querySelector(`[data-cb-task="${id}"]`); if (bar) bar.style.width = (emps.length ? Math.round(100 * n / emps.length) : 0) + '%';
+  });
+  document.querySelectorAll('[data-cc-emp]').forEach(el => {
+    const id = el.dataset.ccEmp, e = emps.find(x => x.id === id); if (!e) return;
+    const n = taches.filter(t => (e.competences || []).includes(t.id)).length;
+    el.textContent = `${n} / ${taches.length} tâches`;
+    const bar = document.querySelector(`[data-cb-emp="${id}"]`); if (bar) bar.style.width = (taches.length ? Math.round(100 * n / taches.length) : 0) + '%';
+  });
+  emps.forEach(e => totalCoches += taches.filter(t => (e.competences || []).includes(t.id)).length);
+  const r = document.getElementById('comp-resume');
+  if (r) r.textContent = `${emps.length} employé${emps.length > 1 ? 's' : ''} · ${taches.length} tâche${taches.length > 1 ? 's' : ''} · ${totalCoches} compétence${totalCoches > 1 ? 's' : ''} cochée${totalCoches > 1 ? 's' : ''}`;
+}
+function clickCompetence(btn) {
+  const on = !btn.classList.contains('on');
+  toggleCompetence(btn.dataset.e, btn.dataset.t, on);
+  btn.classList.toggle('on', on); btn.setAttribute('aria-pressed', on);
+  majCompteursCompetences();
+}
+function compBulkTache(taskId, eqKey, val) {
+  (window._compGroupes || []).filter(g => (g.equipe?.id || '__sans__') === eqKey).forEach(g => g.employes.forEach(e => {
+    if (!e.competences) e.competences = [];
+    if (val && !e.competences.includes(taskId)) e.competences.push(taskId);
+    else if (!val) e.competences = e.competences.filter(id => id !== taskId);
+  }));
+  saveDB(); renderCompetences();
+}
+function compBulkEmploye(empId, val) {
+  const e = getEmpById(empId); if (!e) return;
+  e.competences = val ? (window._compTaches || []).map(t => t.id) : [];
+  saveDB(); renderCompetences();
 }
 
 function toggleCompetence(empId, taskId, checked) {
